@@ -90,9 +90,16 @@ export class PrismaKotStore implements KotStore {
           },
         },
       });
+    const variantsByProduct = new Map<bigint, typeof variants>();
+    for (const variant of variants) {
+      const group = variantsByProduct.get(variant.product_id);
+      if (group) group.push(variant);
+      else variantsByProduct.set(variant.product_id, [variant]);
+    }
     return {
       rows: rows.slice(0, l).flatMap((x) => {
-        const v = variants.find((y) => y.product_id === x.id);
+        const productVariants = variantsByProduct.get(x.id) ?? [];
+        const [v] = productVariants;
         if (!v) return [];
         return [
           {
@@ -114,6 +121,13 @@ export class PrismaKotStore implements KotStore {
             wholeSalePrice: n(v.whole_sale_price),
             dineInPrice: n(v.dine_in_price),
             takeAwayPrice: n(v.take_away_price),
+            variants: productVariants.map((variant) => ({
+              variantId: n(variant.id),
+              packSize: variant.pack_size,
+              salePrice: n(variant.sale_price),
+              dineInPrice: n(variant.dine_in_price),
+              takeAwayPrice: n(variant.take_away_price),
+            })),
           },
         ];
       }),
