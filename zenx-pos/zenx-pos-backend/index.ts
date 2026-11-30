@@ -148,7 +148,7 @@ import { PrismaAiDataStore } from './models/ai/data-store.ts'
 import { AiService } from './routes/ai/service.ts'
 import { createAiRouter } from './routes/ai/router.ts'
 import { Router } from 'express'
-import { adminOriginGuard } from './routes/admin/guards.ts'
+import { adminOriginGuard } from './routes/admin/session.ts'
 import { SubscriptionService } from './routes/subscription/service.ts'
 import { PrismaSubscriptionStore } from './models/subscription/prisma-store.ts'
 import { SmtpInvoiceMailer } from './models/subscription/mailer.ts'
@@ -285,7 +285,7 @@ const webRouters = database ? (() => {
   const adminPath = process.env.ADMIN_PATH ?? '/admin'
   const adminService = new AdminService(new PrismaAdminStore(database.prisma), Number(process.env.ADMIN_PAGE_SIZE ?? 25))
   const clientAdminService = new ClientAdminService(new PrismaClientAdminStore(database.prisma), Number(process.env.ADMIN_PAGE_SIZE ?? 25), new DiskLogoStorage(publicDirectory))
-  // Admin writes must come from the admin's own origin (CSRF); see routes/admin/guards.ts.
+  // Admin writes must come from the admin's own origin (CSRF); see routes/admin/session.ts.
   const adminGuard = Router()
   adminGuard.use(adminOriginGuard(adminPath, (process.env.ADMIN_ALLOWED_ORIGINS ?? '').split(','), process.env.NODE_ENV === 'production'))
   return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]

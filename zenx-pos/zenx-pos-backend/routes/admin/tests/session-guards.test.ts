@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Request, Response } from 'express'
-import { adminOriginGuard, createAttemptLimiter } from '../guards.ts'
+import { adminOriginGuard, createAttemptLimiter } from '../session.ts'
 
 const run = (guard: ReturnType<typeof adminOriginGuard>, method: string, path: string, headers: Record<string, string>) => {
   let status = 0, passed = false
