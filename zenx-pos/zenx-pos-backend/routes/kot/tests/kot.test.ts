@@ -33,7 +33,7 @@ test('KOT menu returns the dietary type stored on each product', async () => {
     productVariants: { findMany: async () => products.map(({ id }) => ({ id, product_id: id })) },
     unitTypes: { findMany: async () => [] },
   };
-  const service = new KotService(new PrismaKotStore(database as never), new Auth());
+  const service = new KotService(new PrismaKotStore({ dayCloseDetails: { findFirst: async () => null }, ...database } as never), new Auth());
   const menu = await service.products(account, { searchStr: null, categoryId: null, subCategoryId: null });
   assert.deepEqual(menu.map(row => (row as { dietaryType: string }).dietaryType), dietaryTypes);
 });
@@ -56,7 +56,7 @@ test('a reservation crossing midnight blocks the next day but allows adjacent bo
     },
   };
   const { PrismaKotStore } = await import('../../../models/kot/prisma-store.ts');
-  const store = new PrismaKotStore(database as never);
+  const store = new PrismaKotStore({ dayCloseDetails: { findFirst: async () => null }, ...database } as never);
   const midnight = new Date('2026-10-09T00:15:00Z');
   assert.equal((await store.availability(7n, 1n, midnight, 30))?.available, false);
   assert.equal((await store.availability(7n, 1n, midnight, 30, existing.id))?.available, true);
@@ -72,4 +72,12 @@ test('the Table Reservation permission grants reservation access without grantin
     [{ reservationId: 5 }],
   );
   await assert.rejects(() => service.categories(account), (error: ApiError) => error.status === 403);
+});
+
+test('no new table session once the business day is closed', async () => {
+  const { PrismaKotStore } = await import('../../../models/kot/prisma-store.ts');
+  const closed = { dayCloseDetails: { findFirst: async () => ({ id: 1n }) } };
+  const service = new KotService(new PrismaKotStore(closed as never), new Auth());
+  const session = { tableId: 1, customerName: 'Nila', customerMobile: '9876543210', noOfPersons: 2, remarks: null, items: [{ productId: 1, variantId: 2, qty: 1, price: 100, remarks: null }] };
+  await assert.rejects(service.createSession(account, session), (e: { status?: number; message?: string }) => e.status === 409 && /Day is closed/.test(e.message ?? ''));
 });

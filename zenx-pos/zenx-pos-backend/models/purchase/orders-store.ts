@@ -4,7 +4,7 @@ import { documentTotals, lineValues, round3 } from './calc.ts'
 import { docNumber, fail, pendingQty, poActionTarget, poStatusAfterReceipt, PurchaseError, type PoAction, type PoStatus } from './rules.ts'
 import { activeSupplier, audit, dateText, isAdmin, nextNumber, num, requireVariants, supplierNames, taxTypeForSupplier, userNames, variantInfo, variantView, type Tx } from './shared.ts'
 
-export type PoLineInput = { id: bigint | null; variantId: bigint; qty: number; freeQty: number; rate: number; discountPercent: number; discountAmount: number; suggestedQty: number | null; reason: string | null }
+export type PoLineInput = { id: bigint | null; variantId: bigint; qty: number; freeQty: number; rate: number; discountPercent: number; discountAmount: number; suggestedQty: number | null; reason: string | null; purchaseUnit?: string | null; caseQty?: number }
 export type PoInput = {
   date: Date; supplierId: bigint; expectedDate: Date | null; creditDays: number; paymentTerms: string | null; referenceNo: string | null
   remarks: string | null; poType: 'manual' | 'avg_sales' | 'mbq' | 'forecast'; sourceRef: string | null; lines: PoLineInput[]
@@ -61,7 +61,8 @@ export class PurchaseOrderStore {
         const data = {
           line_num: index + 1, product_id: product.productId, variant_id: line.variantId, ordered_qty: line.qty, free_qty: line.freeQty, rate: line.rate,
           discount_percent: line.discountPercent, discount_amount: value.discount, tax_percent: product.taxPercent, taxable_amount: value.taxable,
-          tax_amount: value.tax, line_amount: value.total, suggested_qty: line.suggestedQty, suggestion_reason: line.reason, updated_at: now,
+          tax_amount: value.tax, line_amount: value.total, suggested_qty: line.suggestedQty, suggestion_reason: line.reason,
+          purchase_unit: line.purchaseUnit?.trim() || null, case_qty: line.caseQty && line.caseQty > 0 ? line.caseQty : 1, updated_at: now,
         }
         const current = line.id ? byId.get(line.id) : undefined
         if (line.id && !current) fail('A line of this purchase order no longer exists. Reload and try again.', 409)
@@ -174,6 +175,7 @@ export class PurchaseOrderStore {
         return {
           id: line.id, lineNum: line.line_num, ...variantView(info.get(line.variant_id)), variantId: line.variant_id, mrp: info.get(line.variant_id)?.mrp ?? 0,
           qty: ordered, freeQty: num(line.free_qty), rate: num(line.rate), discountPercent: num(line.discount_percent), discountAmount: num(line.discount_amount),
+          purchaseUnit: line.purchase_unit, caseQty: num(line.case_qty) || 1,
           taxPercent: num(line.tax_percent), taxable: num(line.taxable_amount), tax: num(line.tax_amount), total: num(line.line_amount),
           receivedQty: received, receivedFreeQty: num(line.received_free_qty), cancelledQty: cancelled, pendingQty: pendingQty({ ordered, received, cancelled }),
           pendingFreeQty: round3(Math.max(num(line.free_qty) - num(line.received_free_qty), 0)), suggestedQty: line.suggested_qty === null ? null : num(line.suggested_qty), reason: line.suggestion_reason,

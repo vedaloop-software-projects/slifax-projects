@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Account } from '../../../models/auth/contracts.ts'
-import { applyOrderRules, averageSalesSuggestion, calendarDays, documentTotals, invoiceValues, lineValues, minMaxSuggestion, netStock, splitTax, taxTypeFor } from '../../../models/purchase/calc.ts'
+import { applyOrderRules, averageSalesSuggestion, basicCostOf, calendarDays, costPriceOf, documentTotals, invoiceValues, lineValues, minMaxSuggestion, netStock, splitTax, taxTypeFor } from '../../../models/purchase/calc.ts'
 import { ageBucket, checkAllocations, checkReceipt, overdueDays, debitNoteTarget, docNumber, dueDate, grnQuantities, invoiceOutstanding, invoicePaymentStatus, pendingQty, poActionTarget, poStatusAfterReceipt, prnStatusAfterPost, PurchaseError, rejectedReturnableQty, returnableQty } from '../../../models/purchase/rules.ts'
 import { businessCalendarDay } from '../../../models/system/business-time.ts'
 import { ApiError } from '../../auth/service.ts'
@@ -368,4 +368,28 @@ test('product sourcing: ids, supplier and variant limits, Max at least Min, disc
   const supplier = { code: 'S1', name: 'A', mobile: '9876543210', stateId: 1, gstRegistration: 'unregistered' }
   await assert.rejects(purchase.saveSupplier(account, null, { ...supplier, discountPercent: 101 }), /at most 100%/)
   await assert.rejects(purchase.saveSupplier(account, null, { ...supplier, discountPercent: -1 }), /cannot be negative/)
+})
+
+test('purchase rates are Basic Cost: before GST, never the GST-inclusive Cost Price', () => {
+  // The product master's Basic Cost is used as it is.
+  assert.equal(basicCostOf({ basicCost: 500, costPrice: 525, taxPercent: 5 }), 500)
+  // Without a Basic Cost it is worked out of the Cost Price, so GST is not added twice.
+  assert.equal(basicCostOf({ basicCost: 0, costPrice: 525, taxPercent: 5 }), 500)
+  assert.equal(basicCostOf({ basicCost: 0, costPrice: 11.8, taxPercent: 18 }), 10)
+  assert.equal(basicCostOf({ basicCost: 0, costPrice: 0, taxPercent: 18 }), 0)
+  assert.equal(costPriceOf(10, 18), 11.8)
+  assert.equal(costPriceOf(7.08, 18), 8.35)
+  // A line at Basic Cost adds GST once: 72 x 10 = 720 + 18% = 849.60.
+  assert.deepEqual(lineValues({ qty: 72, rate: 10, taxPercent: 18 }), { gross: 720, discount: 0, taxable: 720, tax: 129.6, total: 849.6 })
+})
+
+test('GRN without a PO and purchase UOM on lines', async () => {
+  let saved: { lines: Array<{ purchaseUnit: string | null; caseQty: number }> } | undefined
+  const purchase = new PurchaseService({ receipts: { saveGrn: async (_a: Account, _id: unknown, input: typeof saved) => { saved = input; return {} } } } as unknown as PurchaseStores)
+  const line = { variantId: '5', receivedQty: 48, rate: 40, purchaseUnit: 'Box', caseQty: 24 }
+  await purchase.saveGrn(account, null, { supplierId: '3', lines: [line] })
+  assert.deepEqual(saved!.lines.map(row => [row.purchaseUnit, row.caseQty]), [['Box', 24]])
+  await purchase.saveGrn(account, null, { supplierId: '3', lines: [{ variantId: '5', receivedQty: 1, rate: 40 }] })
+  assert.deepEqual(saved!.lines.map(row => [row.purchaseUnit, row.caseQty]), [[null, 1]])
+  await assert.rejects(async () => purchase.saveGrn(account, null, { supplierId: '3', lines: [{ ...line, caseQty: 0 }] }), /Case Qty must be more than 0/)
 })

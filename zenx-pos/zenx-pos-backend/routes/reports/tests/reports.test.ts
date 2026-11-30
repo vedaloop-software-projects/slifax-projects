@@ -487,13 +487,13 @@ test('stock movement balances work back from current stock and add up per day an
   assert.deepEqual(store.movementFilters?.from, new Date('2026-09-30T18:30:00Z'))
   const summary = await service.stockMovement(account, { fromDate: '01-10-2026', toDate: '02-10-2026' })
   // The variant without movements still counts towards the group's balances.
-  assert.deepEqual(summary.rows, [{ id: 1, category: 'Food', subCategory: 'Grains', brand: 'Acme', openingBalance: 40, stockIn: 20, freeQty: 2, stockOut: 3, stockAdjust: -2, sales: 4, freeSales: 1, refund: 1, closingBalance: 53 }])
+  assert.deepEqual(summary.rows, [{ id: 1, category: 'Food', subCategory: 'Grains', brand: 'Acme', openingBalance: 40, stockIn: 20, freeQty: 2, purchase: 0, purchaseFree: 0, purchaseReturn: 0, stockOut: 3, stockAdjust: -2, sales: 4, freeSales: 1, refund: 1, closingBalance: 53 }])
   assert.equal(summary.totals.closingBalance, 53)
   store.movement = { variants: [], movements: [], truncated: true }
   await assert.rejects(() => service.stockMovement(account, { fromDate: '01-10-2026', toDate: '02-10-2026' }), (error: any) => error.status === 422)
 })
 
-test('stock movement source classifies transfers, adjustments, bills and KOT lines', async () => {
+test('stock movement source classifies transfers, adjustments, bills, KOT lines, GRNs and purchase returns', async () => {
   const { PrismaReportStore } = await import('../../../models/reports/prisma-store.ts')
   const list = (rows: unknown[]) => ({ findMany: async () => rows })
   const at = (iso: string) => new Date(iso)
@@ -518,12 +518,16 @@ test('stock movement source classifies transfers, adjustments, bills and KOT lin
     ]),
     prevBillMaster: list([]), prevBillTran: list([]),
     kotBillMast: list([{ bill_no: 'K1' }]), kotBillTran: list([{ bill_date: at('2026-10-01T06:00:00Z'), variant_id: 3n, qty: 4 }]),
+    // A posted GRN brings 15 + 1 free in; a posted purchase return takes 2 out.
+    grns: list([{ id: 21n, grn_date: at('2026-10-01T00:00:00Z') }]), grnLines: list([{ grn_id: 21n, variant_id: 3n, accepted_qty: 15, free_qty: 1 }]),
+    purchaseReturns: list([{ id: 22n, prn_date: at('2026-10-01T00:00:00Z') }]), purchaseReturnLines: list([{ prn_id: 22n, variant_id: 3n, return_qty: 2 }]),
   }
   const source = await new PrismaReportStore(fake as never).stockMovementSource(7n, { fromDay: at('2026-10-01T00:00:00Z'), from: at('2026-09-30T18:30:00Z') }, 100)
   // The refunds at 19:00 UTC fall on 2 Oct in India; a free item refunded at price 0 returns stock too.
   assert.deepEqual(source.movements.map(move => [move.day, move.kind, move.qty]), [
     ['2026-10-01', 'stockIn', 10], ['2026-10-01', 'freeIn', 2], ['2026-10-01', 'stockOut', 1], ['2026-10-01', 'adjust', -2],
     ['2026-10-01', 'sales', 3], ['2026-10-01', 'freeSales', 1], ['2026-10-02', 'refund', 2], ['2026-10-02', 'refund', 1], ['2026-10-01', 'sales', 4],
+    ['2026-10-01', 'purchase', 15], ['2026-10-01', 'purchaseFree', 1], ['2026-10-01', 'purchaseReturn', 2],
   ])
   assert.deepEqual(source.variants.map(row => [row.category, row.currentQty]), [['Food', 40]])
   assert.equal((await new PrismaReportStore(fake as never).stockMovementSource(7n, { fromDay: at('2026-10-01T00:00:00Z'), from: at('2026-09-30T18:30:00Z') }, 5)).truncated, true)

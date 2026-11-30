@@ -287,15 +287,15 @@ export class PurchaseReturnStore {
       else note = await t.supplierCreditNotes.create({ data: { ...data, client_id: clientId, entry_number: await nextNumber(t, clientId, 'SCN'), status: 'draft', created_by: account.user.id, created_at: now } })
       const number = docNumber('SCN', note.entry_number)
       await t.audits.create({ data: audit(account, id ? 'edit' : 'add', `${id ? 'Updated' : 'Entered'} supplier credit note ${number} (${input.creditNoteNo})`, now) })
-      if (post) await this.postCreditNoteIn(t, account, note.id)
-      return { id: note.id, number, status: post ? 'posted' : 'draft' }
+      const posted = post ? await this.postCreditNoteIn(t, account, note.id) : null
+      return { id: note.id, number, status: post ? 'posted' : 'draft', adjustsPayable: posted ? posted.adjusts_payable === 1 : null, settledDebitNote: posted?.settledDebitNote ?? null }
     })
   }
 
   async postCreditNote(account: Account, id: bigint) {
     return this.prisma.$transaction(async t => {
       const note = await this.postCreditNoteIn(t, account, id)
-      return { id, number: docNumber('SCN', note.entry_number), status: 'posted', adjustsPayable: note.adjusts_payable === 1 }
+      return { id, number: docNumber('SCN', note.entry_number), status: 'posted', adjustsPayable: note.adjusts_payable === 1, settledDebitNote: note.settledDebitNote }
     })
   }
 
@@ -306,15 +306,21 @@ export class PurchaseReturnStore {
     if (!isAdmin(account)) fail('Only an admin can post a supplier credit note.', 403)
     const note = await t.supplierCreditNotes.findFirst({ where: { id, client_id: clientId } })
     if (!note) fail('Credit note was not found.', 404)
-    let adjusts = 1
+    let adjusts = 1, settled: string | null = null
     if (note!.prn_id) {
       const [prn] = await t.$queryRaw<Array<{ status: string }>>(Prisma.sql`SELECT status FROM purchase_returns WHERE id = ${note!.prn_id} FOR UPDATE`)
       if (!prn || prn.status === 'cancelled') fail('The purchase return of this credit note is cancelled.')
       const debitNote = await t.purchaseDebitNotes.findFirst({ where: { client_id: clientId, prn_id: note!.prn_id, status: { in: POSTED_DN } } })
       if (debitNote) {
+        // The supplier's credit note settles our debit note. The debit note already reduced
+        // what is owed when it was posted, so the credit note does not reduce it again.
+        if (debitNote.supplier_credit_note_id && debitNote.supplier_credit_note_id !== id) {
+          const other = await t.supplierCreditNotes.findFirst({ where: { id: debitNote.supplier_credit_note_id, status: { not: 'cancelled' } }, select: { entry_number: true, credit_note_no: true } })
+          if (other) fail(`Debit note ${docNumber('DN', debitNote.dn_number)} is already settled by credit note ${other.credit_note_no} (${docNumber('SCN', other.entry_number)}).`)
+        }
         adjusts = 0
-        if (debitNote.status === 'posted' || debitNote.status === 'sent') await t.purchaseDebitNotes.update({ where: { id: debitNote.id }, data: { status: 'acknowledged', supplier_credit_note_id: id, updated_at: now } })
-        else await t.purchaseDebitNotes.update({ where: { id: debitNote.id }, data: { supplier_credit_note_id: id, updated_at: now } })
+        settled = docNumber('DN', debitNote.dn_number)
+        await t.purchaseDebitNotes.update({ where: { id: debitNote.id }, data: { status: 'settled', supplier_credit_note_id: id, updated_by: account.user.id, updated_at: now } })
       } else {
         // The supplier's note settles the return instead of our debit note.
         await t.purchaseDebitNotes.updateMany({ where: { client_id: clientId, prn_id: note!.prn_id, status: 'draft' }, data: { status: 'cancelled', status_reason: 'Supplier credit note received instead', updated_at: now } })
@@ -327,8 +333,8 @@ export class PurchaseReturnStore {
       await ledgerEntry(t, account, { supplierId: note!.supplier_id, date: note!.credit_note_date, docType: 'credit_note', docId: id, docNumber: number, particulars: `Supplier credit note ${note!.credit_note_no} (${note!.reason.replaceAll('_', ' ')})`, debit: num(note!.total_amount) })
       await adjustInvoice(t, note!.invoice_id, num(note!.total_amount))
     }
-    await t.audits.create({ data: audit(account, 'edit', `Posted supplier credit note ${number}${adjusts ? '' : ' (confirms the debit note)'}`, now) })
-    return { ...note!, adjusts_payable: adjusts }
+    await t.audits.create({ data: audit(account, 'edit', `Posted supplier credit note ${number}${settled ? ` (settles debit note ${settled})` : ''}`, now) })
+    return { ...note!, adjusts_payable: adjusts, settledDebitNote: settled }
   }
 
   async cancelCreditNote(account: Account, id: bigint, reason: string) {
@@ -345,6 +351,8 @@ export class PurchaseReturnStore {
           await ledgerEntry(t, account, { supplierId: note!.supplier_id, date: note!.credit_note_date, docType: 'credit_note_cancel', docId: id, docNumber: number, particulars: `Cancelled: ${reason}`, credit: num(note!.total_amount) })
           await adjustInvoice(t, note!.invoice_id, -num(note!.total_amount))
         }
+        // A debit note this credit note settled goes back to waiting for the supplier.
+        await t.purchaseDebitNotes.updateMany({ where: { client_id: clientId, supplier_credit_note_id: id, status: 'settled' }, data: { status: 'acknowledged', supplier_credit_note_id: null, updated_at: now } })
         await t.purchaseDebitNotes.updateMany({ where: { client_id: clientId, supplier_credit_note_id: id }, data: { supplier_credit_note_id: null, updated_at: now } })
       }
       await t.audits.create({ data: audit(account, 'delete', `Cancelled supplier credit note ${number}: ${reason}`, now) })
@@ -421,10 +429,17 @@ export class PurchaseReturnStore {
       this.prisma.grns.findMany({ where: { client_id: clientId, supplier_id: supplierId, status: 'posted' }, orderBy: { id: 'desc' }, take: 100, select: { id: true, grn_number: true, credit_note_expected: true } }),
       this.prisma.purchaseReturns.findMany({ where: { client_id: clientId, supplier_id: supplierId, status: { notIn: ['draft', 'cancelled'] } }, orderBy: { id: 'desc' }, take: 100, select: { id: true, prn_number: true, status: true, total_amount: true } }),
     ])
+    // Each return's live debit note, so the form can say what a credit note for it will do.
+    const debitNotes = prns.length ? await this.prisma.purchaseDebitNotes.findMany({ where: { client_id: clientId, prn_id: { in: prns.map(row => row.id) }, status: { not: 'cancelled' } }, select: { prn_id: true, dn_number: true, status: true, total_amount: true, supplier_credit_note_id: true } }) : []
+    const debitByReturn = new Map(debitNotes.map(row => [row.prn_id, row]))
     return {
       invoices: invoices.map(row => ({ id: row.id, number: docNumber('PI', row.invoice_number), supplierInvoiceNo: row.supplier_invoice_no, amount: num(row.net_amount) })),
       grns: grns.map(row => ({ id: row.id, number: docNumber('GRN', row.grn_number), creditNoteExpected: row.credit_note_expected === 1 })),
-      returns: prns.map(row => ({ id: row.id, number: docNumber('PRN', row.prn_number), status: row.status, amount: num(row.total_amount) })),
+      returns: prns.map(row => {
+        const debit = debitByReturn.get(row.id)
+        return { id: row.id, number: docNumber('PRN', row.prn_number), status: row.status, amount: num(row.total_amount),
+          debitNote: debit ? { number: docNumber('DN', debit.dn_number), status: debit.status, total: num(debit.total_amount), settledByCreditNote: !!debit.supplier_credit_note_id } : null }
+      }),
     }
   }
 }

@@ -6,17 +6,19 @@ import { dateText, monthName, netSalesByVariant, num, supplierNames, variantInfo
 
 export type ColumnType = 'text' | 'money' | 'qty' | 'percent' | 'date' | 'status'
 export type ReportColumn = { key: string; title: string; type?: ColumnType; total?: boolean }
-export type ReportFilter = { from: Date; to: Date; supplierId: bigint | null; status: string | null; categoryId: bigint | null; brandId: bigint | null }
+export type ReportFilter = { from: Date; to: Date; supplierId: bigint | null; status: string | null; categoryId: bigint | null; brandId: bigint | null; search?: string | null }
+// Products a product filter allows: whole products (by name or group) and single variants (by code or EAN).
+type Scope = { products: Set<bigint>; variants: Set<bigint> }
 type Row = Record<string, string | number | null>
 type Result = { columns: ReportColumn[]; rows: Row[]; note?: string }
 
 // The catalogue the app shows. `filters` lists which filters apply to each report.
 export const REPORTS = [
-  { key: 'purchase_register', group: 'Registers', title: 'Purchase Register', description: 'Posted purchase invoices with GST, payments and what is still due.', filters: ['dates', 'supplier', 'status'] },
-  { key: 'po_register', group: 'Registers', title: 'Purchase Order Register', description: 'Purchase orders and their status.', filters: ['dates', 'supplier', 'status'] },
-  { key: 'grn_register', group: 'Registers', title: 'GRN Register', description: 'Goods receipts with quantities and value.', filters: ['dates', 'supplier', 'status'] },
-  { key: 'return_register', group: 'Registers', title: 'Purchase Return Register', description: 'Goods returned to suppliers.', filters: ['dates', 'supplier', 'status'] },
-  { key: 'debit_note_register', group: 'Registers', title: 'Debit Note Register', description: 'Debit notes raised on returns.', filters: ['dates', 'supplier', 'status'] },
+  { key: 'purchase_register', group: 'Registers', title: 'Purchase Register', description: 'Posted purchase invoices with GST, payments and what is still due.', filters: ['dates', 'supplier', 'status', 'product'] },
+  { key: 'po_register', group: 'Registers', title: 'Purchase Order Register', description: 'Purchase orders and their status.', filters: ['dates', 'supplier', 'status', 'product'] },
+  { key: 'grn_register', group: 'Registers', title: 'GRN Register', description: 'Goods receipts with quantities and value.', filters: ['dates', 'supplier', 'status', 'product'] },
+  { key: 'return_register', group: 'Registers', title: 'Purchase Return Register', description: 'Goods returned to suppliers.', filters: ['dates', 'supplier', 'status', 'product'] },
+  { key: 'debit_note_register', group: 'Registers', title: 'Debit Note Register', description: 'Debit notes raised on returns.', filters: ['dates', 'supplier', 'status', 'product'] },
   { key: 'credit_note_register', group: 'Registers', title: 'Supplier Credit Note Register', description: 'Credit notes received from suppliers.', filters: ['dates', 'supplier', 'status'] },
   { key: 'payment_register', group: 'Registers', title: 'Supplier Payment Register', description: 'Payments by date, supplier and mode.', filters: ['dates', 'supplier', 'status'] },
   { key: 'pending_po', group: 'Pending', title: 'Pending PO Report', description: 'Ordered, received and still-to-come quantities on open POs.', filters: ['supplier', 'product'] },
@@ -36,8 +38,8 @@ const LIMIT = 5000
 const POSTED_DN = ['posted', 'sent', 'acknowledged', 'settled']
 const statusIn = (status: string | null) => (status ? { status: { in: status.split(',') } } : {})
 const daysBetween = (from: Date, to: Date) => Math.max(Math.round((to.getTime() - from.getTime()) / 86_400_000), 0)
-const productCells = (info: VariantInfo | undefined) => ({ productCode: info?.productCode ?? '', product: info ? `${info.name} (${info.packSize})` : 'Unknown product' })
-const PRODUCT_COLUMNS: ReportColumn[] = [{ key: 'productCode', title: 'Code' }, { key: 'product', title: 'Product' }]
+const productCells = (info: VariantInfo | undefined) => ({ productCode: info?.productCode ?? '', product: info?.name ?? 'Unknown product', variant: info ? [info.packSize, info.variantCode].filter(Boolean).join(' · ') : '' })
+const PRODUCT_COLUMNS: ReportColumn[] = [{ key: 'productCode', title: 'Code' }, { key: 'product', title: 'Product' }, { key: 'variant', title: 'Variant' }]
 
 export class PurchaseReportStore {
   private readonly prisma: PrismaClient
@@ -53,20 +55,42 @@ export class PurchaseReportStore {
     return { key, title: meta.title, description: meta.description, columns: result.columns, rows, totals, truncated, note: result.note ?? null }
   }
 
-  // Variants allowed by the category / brand filter (null = no product filter).
-  private async productScope(clientId: bigint, filter: ReportFilter) {
-    if (!filter.categoryId && !filter.brandId) return null
-    const products = await this.prisma.products.findMany({ where: { client_id: clientId, ...(filter.categoryId ? { category_id: filter.categoryId } : {}), ...(filter.brandId ? { brand_id: filter.brandId } : {}) }, select: { id: true } })
-    return new Set(products.map(row => row.id))
+  // Products allowed by the product search and the category / brand filter (null = no product filter).
+  private async productScope(clientId: bigint, filter: ReportFilter): Promise<Scope | null> {
+    const search = filter.search?.trim()
+    if (!filter.categoryId && !filter.brandId && !search) return null
+    const group = { ...(filter.categoryId ? { category_id: filter.categoryId } : {}), ...(filter.brandId ? { brand_id: filter.brandId } : {}) }
+    const byName = await this.prisma.products.findMany({ where: { client_id: clientId, ...group, ...(search ? { OR: [{ product_full_name: { contains: search } }, { product_short_name: { contains: search } }, { product_code: { contains: search } }] } : {}) }, select: { id: true } })
+    const scope: Scope = { products: new Set(byName.map(row => row.id)), variants: new Set() }
+    if (search) {
+      const byCode = await this.prisma.productVariants.findMany({ where: { client_id: clientId, OR: [{ variant_code: { contains: search } }, { ean_code: search }] }, select: { id: true, product_id: true }, take: 2000 })
+      const allowed = filter.categoryId || filter.brandId
+        ? new Set((await this.prisma.products.findMany({ where: { client_id: clientId, id: { in: byCode.map(row => row.product_id) }, ...group }, select: { id: true } })).map(row => row.id))
+        : null
+      for (const row of byCode) if (!allowed || allowed.has(row.product_id)) scope.variants.add(row.id)
+    }
+    return scope
   }
-  private inScope = (scope: Set<bigint> | null, productId: bigint) => !scope || scope.has(productId)
+  private inScope = (scope: Scope | null, productId: bigint, variantId: bigint) => !scope || scope.products.has(productId) || scope.variants.has(variantId)
+  // With a product filter, a register keeps only the documents that have a matching product.
+  private async withProducts<T extends { id: bigint }>(clientId: bigint, f: ReportFilter, kind: 'invoice' | 'po' | 'grn' | 'return', rows: T[]): Promise<T[]> {
+    const scope = await this.productScope(clientId, f)
+    if (!scope || !rows.length) return rows
+    const ids = rows.map(row => row.id), select = { product_id: true, variant_id: true } as const
+    const lines = kind === 'invoice' ? (await this.prisma.purchaseInvoiceLines.findMany({ where: { invoice_id: { in: ids } }, select: { ...select, invoice_id: true } })).map(line => ({ ...line, doc: line.invoice_id }))
+      : kind === 'po' ? (await this.prisma.purchaseOrderLines.findMany({ where: { po_id: { in: ids } }, select: { ...select, po_id: true } })).map(line => ({ ...line, doc: line.po_id }))
+      : kind === 'grn' ? (await this.prisma.grnLines.findMany({ where: { grn_id: { in: ids } }, select: { ...select, grn_id: true } })).map(line => ({ ...line, doc: line.grn_id }))
+      : (await this.prisma.purchaseReturnLines.findMany({ where: { prn_id: { in: ids } }, select: { ...select, prn_id: true } })).map(line => ({ ...line, doc: line.prn_id }))
+    const keep = new Set(lines.filter(line => this.inScope(scope, line.product_id, line.variant_id)).map(line => line.doc))
+    return rows.filter(row => keep.has(row.id))
+  }
   private supplierWhere = (filter: ReportFilter) => (filter.supplierId ? { supplier_id: filter.supplierId } : {})
   private names = (clientId: bigint, ids: bigint[]) => supplierNames(this.prisma, clientId, ids)
 
   // ---------------------------------------------------------------- registers
 
   private async purchase_register(clientId: bigint, f: ReportFilter): Promise<Result> {
-    const rows = await this.prisma.purchaseInvoices.findMany({ where: { client_id: clientId, invoice_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...(f.status ? statusIn(f.status) : { status: { not: 'draft' } }) }, orderBy: [{ invoice_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 })
+    const rows = await this.withProducts(clientId, f, 'invoice', await this.prisma.purchaseInvoices.findMany({ where: { client_id: clientId, invoice_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...(f.status ? statusIn(f.status) : { status: { not: 'draft' } }) }, orderBy: [{ invoice_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 }))
     const suppliers = await this.names(clientId, rows.map(row => row.supplier_id))
     return {
       columns: [
@@ -90,7 +114,7 @@ export class PurchaseReportStore {
   }
 
   private async po_register(clientId: bigint, f: ReportFilter): Promise<Result> {
-    const rows = await this.prisma.purchaseOrders.findMany({ where: { client_id: clientId, po_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ po_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 })
+    const rows = await this.withProducts(clientId, f, 'po', await this.prisma.purchaseOrders.findMany({ where: { client_id: clientId, po_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ po_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 }))
     const suppliers = await this.names(clientId, rows.map(row => row.supplier_id))
     const TYPE: Record<string, string> = { manual: 'Manual', avg_sales: 'Auto · average sales', mbq: 'Auto · min/max', forecast: 'Auto · AI forecast' }
     return {
@@ -107,7 +131,7 @@ export class PurchaseReportStore {
   }
 
   private async grn_register(clientId: bigint, f: ReportFilter): Promise<Result> {
-    const rows = await this.prisma.grns.findMany({ where: { client_id: clientId, grn_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ grn_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 })
+    const rows = await this.withProducts(clientId, f, 'grn', await this.prisma.grns.findMany({ where: { client_id: clientId, grn_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ grn_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 }))
     const suppliers = await this.names(clientId, rows.map(row => row.supplier_id))
     const orders = new Map((await this.prisma.purchaseOrders.findMany({ where: { id: { in: rows.flatMap(row => row.po_id ? [row.po_id] : []) } }, select: { id: true, po_number: true } })).map(row => [row.id, row.po_number]))
     return {
@@ -124,7 +148,7 @@ export class PurchaseReportStore {
   }
 
   private async return_register(clientId: bigint, f: ReportFilter): Promise<Result> {
-    const rows = await this.prisma.purchaseReturns.findMany({ where: { client_id: clientId, prn_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ prn_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 })
+    const rows = await this.withProducts(clientId, f, 'return', await this.prisma.purchaseReturns.findMany({ where: { client_id: clientId, prn_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ prn_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 }))
     const suppliers = await this.names(clientId, rows.map(row => row.supplier_id))
     const grns = new Map((await this.prisma.grns.findMany({ where: { id: { in: rows.flatMap(row => row.grn_id ? [row.grn_id] : []) } }, select: { id: true, grn_number: true } })).map(row => [row.id, row.grn_number]))
     return {
@@ -141,7 +165,9 @@ export class PurchaseReportStore {
   }
 
   private async debit_note_register(clientId: bigint, f: ReportFilter): Promise<Result> {
-    const rows = await this.prisma.purchaseDebitNotes.findMany({ where: { client_id: clientId, dn_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ dn_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 })
+    const notes = await this.prisma.purchaseDebitNotes.findMany({ where: { client_id: clientId, dn_date: { gte: f.from, lte: f.to }, ...this.supplierWhere(f), ...statusIn(f.status) }, orderBy: [{ dn_date: 'asc' }, { id: 'asc' }], take: LIMIT + 1 })
+    const keptReturns = new Set((await this.withProducts(clientId, f, 'return', notes.flatMap(row => row.prn_id ? [{ id: row.prn_id }] : []))).map(row => row.id))
+    const rows = (await this.productScope(clientId, f)) ? notes.filter(row => row.prn_id && keptReturns.has(row.prn_id)) : notes
     const suppliers = await this.names(clientId, rows.map(row => row.supplier_id))
     const prns = new Map((await this.prisma.purchaseReturns.findMany({ where: { id: { in: rows.flatMap(row => row.prn_id ? [row.prn_id] : []) } }, select: { id: true, prn_number: true } })).map(row => [row.id, row.prn_number]))
     const invoices = new Map((await this.prisma.purchaseInvoices.findMany({ where: { id: { in: rows.flatMap(row => row.invoice_id ? [row.invoice_id] : []) } }, select: { id: true, invoice_number: true } })).map(row => [row.id, row.invoice_number]))
@@ -216,7 +242,7 @@ export class PurchaseReportStore {
       rows: lines.flatMap(line => {
         const order = orderMap.get(line.po_id)!
         const pending = pendingQty({ ordered: num(line.ordered_qty), received: num(line.received_qty), cancelled: num(line.cancelled_qty) })
-        if (pending <= 0 || !this.inScope(scope, line.product_id)) return []
+        if (pending <= 0 || !this.inScope(scope, line.product_id, line.variant_id)) return []
         return [{
           number: docNumber('PO', order.po_number), date: dateText(order.po_date), supplier: suppliers.get(order.supplier_id)?.supplier_name ?? '', ...productCells(info.get(line.variant_id)),
           ordered: num(line.ordered_qty), received: num(line.received_qty), pending, rate: num(line.rate), value: round2(pending * num(line.rate)), expected: dateText(order.expected_date), age: daysBetween(order.po_date, today),
@@ -240,7 +266,7 @@ export class PurchaseReportStore {
       ],
       rows: lines.flatMap(line => {
         const grn = grnMap.get(line.grn_id)!, pending = round3(num(line.accepted_qty) - num(line.invoiced_qty))
-        if (pending <= 0 || !this.inScope(scope, line.product_id)) return []
+        if (pending <= 0 || !this.inScope(scope, line.product_id, line.variant_id)) return []
         return [{
           number: docNumber('GRN', grn.grn_number), date: dateText(grn.grn_date), supplier: suppliers.get(grn.supplier_id)?.supplier_name ?? '', supplierInvoiceNo: grn.supplier_invoice_no, ...productCells(info.get(line.variant_id)),
           accepted: num(line.accepted_qty), invoiced: num(line.invoiced_qty), pending, rate: num(line.rate), value: round2(pending * num(line.rate) * (1 - num(line.discount_percent) / 100)), age: daysBetween(grn.grn_date, today),
@@ -257,7 +283,7 @@ export class PurchaseReportStore {
     const lines = invoices.length ? await this.prisma.purchaseInvoiceLines.findMany({ where: { client_id: clientId, invoice_id: { in: invoices.map(row => row.id) } } }) : []
     const scope = await this.productScope(clientId, f)
     const invoiceMap = new Map(invoices.map(row => [row.id, row]))
-    return lines.filter(line => this.inScope(scope, line.product_id)).map(line => ({ ...line, supplierId: invoiceMap.get(line.invoice_id)!.supplier_id, date: invoiceMap.get(line.invoice_id)!.invoice_date }))
+    return lines.filter(line => this.inScope(scope, line.product_id, line.variant_id)).map(line => ({ ...line, supplierId: invoiceMap.get(line.invoice_id)!.supplier_id, date: invoiceMap.get(line.invoice_id)!.invoice_date }))
   }
 
   private async item_wise(clientId: bigint, f: ReportFilter): Promise<Result> {
@@ -378,7 +404,7 @@ export class PurchaseReportStore {
       columns: [{ key: 'number', title: 'PO no' }, { key: 'date', title: 'Date', type: 'date' }, { key: 'method', title: 'Method' }, { key: 'supplier', title: 'Supplier' }, ...PRODUCT_COLUMNS,
         { key: 'suggested', title: 'Suggested', type: 'qty', total: true }, { key: 'ordered', title: 'Ordered', type: 'qty', total: true }, { key: 'difference', title: 'Changed by', type: 'qty', total: true },
         { key: 'reason', title: 'Reason' }, { key: 'status', title: 'PO status', type: 'status' }],
-      rows: lines.filter(line => this.inScope(scope, line.product_id)).map(line => {
+      rows: lines.filter(line => this.inScope(scope, line.product_id, line.variant_id)).map(line => {
         const order = orderMap.get(line.po_id)!, suggested = line.suggested_qty === null ? num(line.ordered_qty) : num(line.suggested_qty)
         return {
           number: docNumber('PO', order.po_number), date: dateText(order.po_date), method: order.po_type === 'mbq' ? 'Min / max' : 'Average sales', supplier: suppliers.get(order.supplier_id)?.supplier_name ?? '',
@@ -422,7 +448,7 @@ export class PurchaseReportStore {
     const dates = new Map(grns.map(row => [row.id, row.grn_date]))
     const map = new Map<bigint, { qty: number; value: number; first: Date; last: Date }>()
     for (const line of lines) {
-      if (!this.inScope(scope, line.product_id)) continue
+      if (!this.inScope(scope, line.product_id, line.variant_id)) continue
       const date = dates.get(line.grn_id)!, g = map.get(line.variant_id) ?? { qty: 0, value: 0, first: date, last: date }
       g.qty += num(line.accepted_qty) + num(line.free_qty); g.value += num(line.taxable_amount)
       if (date < g.first) g.first = date

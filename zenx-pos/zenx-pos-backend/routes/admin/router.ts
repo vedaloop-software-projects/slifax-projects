@@ -4,6 +4,7 @@ import { ApiError } from '../auth/service.ts'
 import { AdminService, resources, type ResourceDefinition } from './service.ts'
 import { cookieValue, issueAdminSession, readAdminSession } from './session.ts'
 import { adminPage, formPage, loginPage, resourcePage } from './view.ts'
+import { clientIp, createAttemptLimiter } from './guards.ts'
 import multer from 'multer'
 import type { BillFormatStorage } from '../../models/admin/bill-format-storage.ts'
 import type { PasswordResetRequestService } from '../password-reset-requests/service.ts'
@@ -58,6 +59,8 @@ export function createAdminRouter(service: AdminService, secret: string, rawPath
     return false
   }
   router.use(express.urlencoded({ extended: false, limit: '64kb' }))
+  // 5 failed sign-ins per IP or mobile in 15 minutes; 5 reset requests per IP or mobile an hour.
+  const signIns = createAttemptLimiter(5, 15 * 60_000), resetRequests = createAttemptLimiter(5, 60 * 60_000)
 
   const authenticate = asyncRoute(async (request: Request, response: Response, next: NextFunction) => {
     const session = readAdminSession(cookieValue(request.headers.cookie, 'zenx_admin'), secret)
@@ -74,18 +77,31 @@ export function createAdminRouter(service: AdminService, secret: string, rawPath
 
   router.get(adminPath, (_request, response) => response.type('html').send(loginPage(adminPath)))
   router.post(adminPath + '/login', asyncRoute(async (request, response) => {
+    const ip = clientIp(request), wait = signIns.retryAfter(ip, request.body.mobile)
+    if (wait > 0) {
+      const message = `Too many failed sign-ins. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`
+      response.setHeader('Retry-After', String(wait))
+      if (wantsJson(request)) throw new ApiError(429, message)
+      response.status(429).type('html').send(loginPage(adminPath, message))
+      return
+    }
     const admin = await service.login(request.body.mobile, request.body.password)
     if (!admin) {
+      signIns.fail(ip, request.body.mobile)
       if (wantsJson(request)) throw new ApiError(401, 'Invalid credentials.')
       response.status(401).type('html').send(loginPage(adminPath, 'Invalid credentials.'))
       return
     }
+    signIns.succeed(request.body.mobile)
     response.setHeader('Set-Cookie', sessionCookie(request, adminPath, issueAdminSession(admin.id, secret), 28800))
     if (wantsJson(request)) response.json({ success: true, data: { id: admin.id.toString(), name: admin.name, mobile: admin.mobile } })
     else response.redirect(303, adminPath + '/dashboard')
   }))
   router.post(adminPath + '/forgot-password', asyncRoute(async (request, response) => {
     if (!passwordResets) throw new ApiError(503, 'Password reset requests are unavailable.')
+    const ip = clientIp(request), wait = resetRequests.retryAfter(ip, request.body.mobile)
+    if (wait > 0) { response.setHeader('Retry-After', String(wait)); throw new ApiError(429, 'Too many reset requests. Try again later.') }
+    resetRequests.fail(ip, request.body.mobile)
     await passwordResets.request(request.body)
     response.json({ success: true, message: 'If the mobile number is registered, the reset request was sent to another super administrator.' })
   }))

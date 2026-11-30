@@ -1,9 +1,9 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import type { Account } from '../auth/contracts.ts'
 import { businessCalendarDay, zonedParts } from '../system/business-time.ts'
-import { averageSalesSuggestion, calendarDays, minMaxSuggestion, round3 } from './calc.ts'
+import { averageSalesSuggestion, basicCostOf, calendarDays, minMaxSuggestion, round3 } from './calc.ts'
 import { docNumber, fail, OPEN_PO_STATUSES } from './rules.ts'
-import { audit, dateText, monthName, netSalesByVariant, num, supplierNames, variantInfo, type Db } from './shared.ts'
+import { audit, dateText, monthName, netSalesByVariant, num, supplierNames, variantInfo, type Db, type VariantInfo } from './shared.ts'
 
 export type SupplierInput = {
   code: string; name: string; contactPerson: string | null; mobile: string; alternateMobile: string | null; email: string | null
@@ -148,15 +148,17 @@ export class PurchaseMastersStore {
     return rows.map(row => ({ id: row.id, code: row.supplier_code, name: row.supplier_name, creditDays: row.credit_days, paymentTerms: row.payment_terms, discountPercent: num(row.discount_percent), stateId: row.state_id, gstin: row.gstin }))
   }
 
-  // Default purchase rate: the last rate from this supplier, else the negotiated rate, else the product cost.
+  // Default purchase rate (Basic Cost, before GST): the last rate from this supplier, else the
+  // negotiated rate, else the product's Basic Cost. The product's Cost Price already includes
+  // GST, so it is used only to work the Basic Cost out when that is missing.
   async defaultRates(db: Db, clientId: bigint, variantIds: bigint[], supplierId: bigint | null) {
     const settings = variantIds.length ? await db.productPurchaseSettings.findMany({ where: { client_id: clientId, variant_id: { in: variantIds } } }) : []
     const map = new Map(settings.map(row => [row.variant_id, row]))
-    return (variantId: bigint, costPrice: number) => {
+    return (variantId: bigint, product: Pick<VariantInfo, 'basicCost' | 'costPrice' | 'taxPercent'>) => {
       const setting = map.get(variantId)
       if (setting && supplierId && setting.last_supplier_id === supplierId && num(setting.last_purchase_rate) > 0) return num(setting.last_purchase_rate)
       if (setting && num(setting.purchase_rate) > 0) return num(setting.purchase_rate)
-      return costPrice
+      return basicCostOf(product)
     }
   }
 
@@ -179,7 +181,8 @@ export class PurchaseMastersStore {
       return {
         productId: row.productId, variantId: row.variantId, productName: row.name, productCode: row.productCode, variantCode: row.variantCode,
         eanCode: row.eanCode, packSize: row.packSize, mrp: row.mrp, costPrice: row.costPrice, taxPercent: row.taxPercent, stock: row.stock,
-        rate: rate(row.variantId, row.costPrice), purchaseUnit: setting?.purchase_unit ?? null, minStock: num(setting?.min_stock), maxStock: num(setting?.max_stock),
+        basicCost: basicCostOf(row), hsn: row.hsn, baseUnit: row.baseUnit,
+        rate: rate(row.variantId, row), purchaseUnit: setting?.purchase_unit ?? null, caseQty: setting ? num(setting.pack_size) || 1 : 1, minStock: num(setting?.min_stock), maxStock: num(setting?.max_stock),
         preferredSupplierId: setting?.preferred_supplier_id ?? null,
       }
     })
@@ -507,7 +510,7 @@ export class PurchaseMastersStore {
         : minMaxSuggestion({ ...rules, ...common, minStock: num(s?.min_stock), maxStock: num(s?.max_stock) })
       const key = String(supplierId ?? '')
       if (!rateCache.has(key)) rateCache.set(key, await rateFor(supplierId))
-      const rate = rateCache.get(key)!(id, product.costPrice)
+      const rate = rateCache.get(key)!(id, product)
       rows.push({
         variantId: id, productId: product.productId, productName: product.name, productCode: product.productCode, variantCode: product.variantCode, packSize: product.packSize,
         supplierId, supplierName: supplierId ? suppliers.get(supplierId)?.supplier_name ?? null : null, purchaseUnit: s?.purchase_unit ?? null, unitPackSize: s ? num(s.pack_size) : 1,
