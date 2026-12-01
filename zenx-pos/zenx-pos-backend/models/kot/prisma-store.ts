@@ -615,6 +615,8 @@ export class PrismaKotStore implements KotStore {
       items: KotItem[];
     },
   ) {
+    // No new orders once today's business day is closed (same rule as retail billing).
+    if (await this.p.dayCloseDetails.findFirst({ where: { client_id: a.client.id, day_close_date: businessDayRange(new Date()) }, select: { id: true } })) return "day_closed" as const;
     return this.p.$transaction(
       async (tx) => {
         const reservation = i.reservationId

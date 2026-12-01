@@ -450,6 +450,8 @@
         {"name": "cancelled_qty", "type": "Decimal", "native": "Decimal(15, 3)", "attributes": ["@default(0)"]},
         {"name": "suggested_qty", "type": "Decimal", "native": "Decimal(15, 3)", "nullable": true},
         {"name": "suggestion_reason", "type": "String", "native": "VarChar(100)", "nullable": true},
+        {"name": "purchase_unit", "type": "String", "native": "VarChar(30)", "nullable": true},
+        {"name": "case_qty", "type": "Decimal", "native": "Decimal(15, 3)", "attributes": ["@default(1)"]},
         {"name": "created_at", "type": "DateTime", "native": "Timestamp(0)"},
         {"name": "updated_at", "type": "DateTime", "native": "Timestamp(0)"}
       ],
@@ -528,6 +530,8 @@
         {"name": "invoiced_qty", "type": "Decimal", "native": "Decimal(15, 3)", "attributes": ["@default(0)"]},
         {"name": "returned_qty", "type": "Decimal", "native": "Decimal(15, 3)", "attributes": ["@default(0)"]},
         {"name": "rejected_returned_qty", "type": "Decimal", "native": "Decimal(15, 3)", "attributes": ["@default(0)"]},
+        {"name": "purchase_unit", "type": "String", "native": "VarChar(30)", "nullable": true},
+        {"name": "case_qty", "type": "Decimal", "native": "Decimal(15, 3)", "attributes": ["@default(1)"]},
         {"name": "created_at", "type": "DateTime", "native": "Timestamp(0)"},
         {"name": "updated_at", "type": "DateTime", "native": "Timestamp(0)"}
       ],

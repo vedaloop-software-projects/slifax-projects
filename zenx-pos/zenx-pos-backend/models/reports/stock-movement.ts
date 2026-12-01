@@ -1,9 +1,10 @@
-// Stock movement register. Movements come from the documents that change stock; the
+// Stock movement register. Movements come from the documents that change stock (transfers,
+// adjustments, purchase GRNs and returns, sales); the
 // opening and closing balances are worked back from the current quantity, so
 // OB + movements = CB always holds even where history (product edits, imports)
 // changed stock without a document.
 
-export type MovementKind = 'stockIn' | 'freeIn' | 'stockOut' | 'adjust' | 'sales' | 'freeSales' | 'refund'
+export type MovementKind = 'stockIn' | 'freeIn' | 'purchase' | 'purchaseFree' | 'purchaseReturn' | 'stockOut' | 'adjust' | 'sales' | 'freeSales' | 'refund'
 // day is the business date as YYYY-MM-DD; qty is positive except signed adjustments.
 export type StockMovement = { variantId: bigint; day: string; kind: MovementKind; qty: number }
 export type MovementVariant = {
@@ -12,14 +13,14 @@ export type MovementVariant = {
 }
 export type StockMovementSource = { variants: MovementVariant[]; movements: StockMovement[]; truncated: boolean }
 
-const KINDS: MovementKind[] = ['stockIn', 'freeIn', 'stockOut', 'adjust', 'sales', 'freeSales', 'refund']
+const KINDS: MovementKind[] = ['stockIn', 'freeIn', 'purchase', 'purchaseFree', 'purchaseReturn', 'stockOut', 'adjust', 'sales', 'freeSales', 'refund']
 type Totals = Record<MovementKind, number>
-const empty = (): Totals => ({ stockIn: 0, freeIn: 0, stockOut: 0, adjust: 0, sales: 0, freeSales: 0, refund: 0 })
-const net = (t: Totals) => t.stockIn + t.freeIn - t.stockOut + t.adjust - t.sales - t.freeSales + t.refund
+const empty = (): Totals => ({ stockIn: 0, freeIn: 0, purchase: 0, purchaseFree: 0, purchaseReturn: 0, stockOut: 0, adjust: 0, sales: 0, freeSales: 0, refund: 0 })
+const net = (t: Totals) => t.stockIn + t.freeIn + t.purchase + t.purchaseFree - t.purchaseReturn - t.stockOut + t.adjust - t.sales - t.freeSales + t.refund
 const round = (value: number) => Math.round((value + Number.EPSILON) * 1000) / 1000
 const display = (day: string) => day.split('-').reverse().join('-')
 const columns = (opening: number, t: Totals) => ({
-  openingBalance: round(opening), stockIn: round(t.stockIn), freeQty: round(t.freeIn), stockOut: round(t.stockOut), stockAdjust: round(t.adjust),
+  openingBalance: round(opening), stockIn: round(t.stockIn), freeQty: round(t.freeIn), purchase: round(t.purchase), purchaseFree: round(t.purchaseFree), purchaseReturn: round(t.purchaseReturn), stockOut: round(t.stockOut), stockAdjust: round(t.adjust),
   sales: round(t.sales), freeSales: round(t.freeSales), refund: round(t.refund), closingBalance: round(opening + net(t)),
 })
 

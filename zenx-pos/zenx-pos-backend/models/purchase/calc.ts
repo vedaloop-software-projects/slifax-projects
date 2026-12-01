@@ -18,6 +18,14 @@ export function splitTax(tax: number, taxType: TaxType) {
   return { cgst, sgst: round2(tax - cgst), igst: 0 }
 }
 
+// Product master prices: Basic Cost excludes GST, Cost Price = Basic Cost + GST. A purchase
+// rate is always a Basic Cost. When a product has no Basic Cost, it is worked out of the Cost Price.
+export function basicCostOf(product: { basicCost: number; costPrice: number; taxPercent: number }) {
+  if (product.basicCost > 0) return round3(product.basicCost)
+  return product.costPrice > 0 ? round3(product.costPrice * 100 / (100 + Math.max(product.taxPercent, 0))) : 0
+}
+export const costPriceOf = (basicCost: number, taxPercent: number) => round2(basicCost * (100 + Math.max(taxPercent, 0)) / 100)
+
 export type LineInput = { qty: number; rate: number; discountPercent?: number; discountAmount?: number; taxPercent: number }
 
 // A percentage discount wins over an amount; a discount never exceeds the line.

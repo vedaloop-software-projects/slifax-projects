@@ -3,6 +3,8 @@ import type{PrismaClient}from'@prisma/client';import{PrismaKotAdvancedStore}from
 import { hash } from 'bcryptjs';
 const account:Account={user:{id:3n,clientId:7n,name:'Waiter',mobile:'9876543210',email:'a@x',passwordHash:null,roleId:4,updatedAt:null},client:{id:7n,businessTypeId:2,businessName:'Cafe',logo:null,address:'',city:'',startDate:new Date('2025-01-01'),endDate:new Date('2030-01-01')},businessType:'Restaurant',roleTitle:'Waiter'};
 class Auth implements AuthStore{permissions:PermissionRow[]=[{featureId:1n,feature:'KOT',featurePriority:1,subFeatureId:null,subFeature:null,subFeaturePriority:null,view:1,add:1,edit:1}];async findAccountByLogin(){return null}async findAccountByIdentity(){return null}async listPermissions(){return this.permissions}async getProfile(){return null}async recordAudit(){}async changePassword(){return new Date()}}
+// Fakes default to a business day that is still open.
+const openDay=<T extends object>(db:T)=>({dayCloseDetails:{findFirst:async()=>null},...db});
 class Store implements KotAdvancedStore{calls:AdvancedKotOperation[]=[];async execute(operation:AdvancedKotOperation){this.calls.push(operation);return{operation}}}
 
 test('complimentary eligibility follows the current cart, and only free items require a PIN', async () => {
@@ -29,7 +31,10 @@ test('complimentary eligibility follows the current cart, and only free items re
     productControls: { findMany: async () => [] },
     platformSettings: { findUnique: async () => ({ setting_value: pinHash }) },
   };
-  const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
+const service = new KotAdvancedService(
+  new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient),
+  new Auth()
+);
   const get = (complimentary?: unknown) => service.execute('getKotComplimentary', account, { billType: 2, complimentary });
   const offers = await get() as { id: number; requiresPin: boolean }[];
   assert.deepEqual(offers.map(({ id, requiresPin }) => [id, requiresPin]), [[1, false], [2, true]]);
@@ -79,7 +84,10 @@ test('POS Bill Buster revalidates the qualifying subtotal and saves discounts or
     kotBillPayments: { createMany: async () => ({}) },
     audits: { create: async () => ({}) },
   };
-  const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
+const service = new KotAdvancedService(
+  new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient),
+  new Auth()
+);
   const get = (schemeId: number, rewardIds: number[]) => service.execute('getKotBillBusters', account, { billBuster: { schemeId, rewardIds } }) as Promise<{ amount: number }>;
   assert.equal((await get(3, [5])).amount, 52.5);
   const save = (schemeId: number, rewardIds: number[], totalAmount: number) => service.execute('saveTakeawayBill', account, {
@@ -122,7 +130,7 @@ test('a PIN-approved complimentary product can be billed from an empty cart at z
     kotBillTran: { createMany: async ({ data }: { data: Array<Record<string, unknown>> }) => { billed = data; } },
     audits: { create: async () => ({}) },
   };
-  const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
   const preview = await service.execute('getKotComplimentary', account, { billType: 2 }) as Array<{ items: Array<{ variantId: number }> }>;
   assert.equal(preview[0]?.items[0]?.variantId, 20);
   const complimentary = { ruleId: 1, variantId: 20, quantity: 1 };
@@ -145,7 +153,7 @@ test('table checkout rejects a different session and catches a KOT added after l
     kotMast: { findMany: async () => [{ id: 1n }, { id: 2n }] },
     kotTran: { findMany: async () => [draft, { ...draft, variant_id: 21n }] },
   };
-  const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
   const payment = [{ paymentModeId: 1, amount: 100 }];
   await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 2, totalAmount: 100, payment }), /different table session/);
   await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 1, totalAmount: 100, payment }), /Bill items changed/);
@@ -158,7 +166,7 @@ test('takeaway quantity removal only deletes the signed-in user’s direct item'
     removed = where;
     return { count: 1 };
   } } };
-  const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
   const input = { productId: 1, variantId: 2, billType: 2, qty: 0 };
   await assert.rejects(service.execute('addDirectBillItem', account, input), /Invalid KOT request/);
   assert.deepEqual(await service.execute('addDirectBillItem', account, { ...input, replaceQuantity: true }), { deleted: 1 });
@@ -202,7 +210,7 @@ test('checkout saves both KOT rounds as one paid bill and closes the table', asy
     }] },
     audits: { create: async () => ({}) },
   };
-  const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
   const result = await service.execute('saveTableBill', account, {
     tableSessionId: 1, totalAmount: 183.75, payment: [{ paymentModeId: 1, amount: 100 }, { paymentModeId: 2, amount: 83.75 }],
   });
@@ -235,7 +243,7 @@ test('bill discount allocates exact cents and recalculates GST on the discounted
     },
     billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
   };
-  const store = new PrismaKotAdvancedStore(database as unknown as PrismaClient);
+  const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
   assert.deepEqual(await store.execute('applyBillDiscount', account, { discountAmount: 1 }), { discount: 1 });
   assert.deepEqual(changes.map(row => row.discount_amount), [0.33, 0.34, 0.33]);
   assert.equal(changes[1]?.gst_amount, 0.48);
@@ -258,7 +266,7 @@ test('KDS item updates persist ticket status for table history', async () => {
       },
     },
   };
-  const store = new PrismaKotAdvancedStore(database as unknown as PrismaClient);
+  const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
   const update = (operation: AdvancedKotOperation, kotTranId: number) => store.execute(operation, account, { kotId: 1, kotTranId });
   await update('updateKotItemPreparing', 2);
   await update('updateKotItemReady', 2);
@@ -294,7 +302,7 @@ test('a second KOT uses the same business date for lookup and save', async () =>
     },
     kotTran: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => { savedItem = data[0]; } },
   };
-  const store = new PrismaKotAdvancedStore(database as unknown as PrismaClient);
+  const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
   const result = await store.execute('addMoreItems', account, {
     tableSessionId: 1, items: [{ productId: 1, variantId: 2, qty: 1, price: 100 }],
   });
@@ -304,10 +312,10 @@ test('a second KOT uses the same business date for lookup and save', async () =>
 const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
 test('advanced KOT operations validate and enforce server permissions',async()=>{const store=new Store(),service=new KotAdvancedService(store,new Auth());for(const operation of advancedKotOperations)assert.deepEqual(await service.execute(operation,account,valid[operation]),{operation});assert.deepEqual(store.calls,advancedKotOperations)});
 test('advanced KOT rejects invalid inputs and missing grants',async()=>{const auth=new Auth(),service=new KotAdvancedService(new Store(),auth);await assert.rejects(()=>service.execute('addMoreItems',account,{tableSessionId:1,items:[]}),(e:ApiError)=>e.status===422);auth.permissions[0]!.edit=0;await assert.rejects(()=>service.execute('cancelKotItem',account,ids),(e:ApiError)=>e.status===403)});
-test('direct takeaway uses canonical takeaway price and tenant tax settings',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async(_x:unknown)=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:10,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.price,420);assert.equal(created?.amount,840);assert.equal(created?.gst_amount,42)});
-test('direct KOT billing permits unavailable stock when negative inventory is enabled',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:-3,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
-test('direct KOT billing rejects unavailable stock when negative inventory is disabled',async()=>{const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:0})},kotTempTran:{findFirst:async()=>null}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await assert.rejects(()=>store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2}),/Insufficient stock/)});
-test('direct KOT billing allows unavailable stock when billing settings are absent',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>null},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
+test('direct takeaway uses canonical takeaway price and tenant tax settings',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async(_x:unknown)=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:10,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.price,420);assert.equal(created?.amount,840);assert.equal(created?.gst_amount,42)});
+test('direct KOT billing permits unavailable stock when negative inventory is enabled',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:-3,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
+test('direct KOT billing rejects unavailable stock when negative inventory is disabled',async()=>{const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:0})},kotTempTran:{findFirst:async()=>null}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await assert.rejects(()=>store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2}),/Insufficient stock/)});
+test('direct KOT billing allows unavailable stock when billing settings are absent',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>null},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
 
 test('cancelling a KOT bill returns its stock and resyncs product quantities',async()=>{
   const increments:Array<[bigint,number]>=[],qoh:Array<[bigint,number]>=[];let mode=1,isolation:unknown
@@ -318,7 +326,7 @@ test('cancelling a KOT bill returns its stock and resyncs product quantities',as
     productVariants:{updateMany:async({where,data}:{where:{id:bigint},data:{variant_qty:{increment:number}}})=>(increments.push([where.id,data.variant_qty.increment]),{count:1}),aggregate:async()=>({_sum:{variant_qty:12}})},
     products:{updateMany:async({where,data}:{where:{id:bigint},data:{qoh:number}})=>(qoh.push([where.id,data.qoh]),{count:1})},
   }
-  const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient)
+  const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient)
   assert.deepEqual(await store.execute('kotOveringBill',account,{billDate:'30-10-2026',billNo:'K7'}),{cancelled:true})
   assert.deepEqual(increments,[[2n,3],[4n,1]]);assert.deepEqual(qoh,[[1n,12]]);assert.equal(mode,5);assert.equal(isolation,'Serializable')
   // A second cancel finds no open bill, so stock is not returned twice.
@@ -370,7 +378,7 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
     products: { updateMany: async () => ({ count: 1 }) },
     audits: { create: async () => ({}) },
   };
-  const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
   const couponCode = 'SAVE10';
   const eligible = [
     { id: 5n, coupon_code: couponCode, coupon_name: 'Save 10%', min_amount: 100, discount_percentage: 10, discount_value: 0 },
@@ -407,4 +415,11 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
   assert.equal(masters[0]?.grand_total, 189);
   assert.equal(lines[0]?.discount_amount, 20);
   assert.equal(lines[0]?.gst_amount, 9);
+});
+test('orders and bills stop once the business day is closed', async () => {
+  const closed = { dayCloseDetails: { findFirst: async () => ({ id: 1n }) } };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(closed as unknown as PrismaClient), new Auth());
+  const payment = [{ paymentModeId: 1, amount: 100 }];
+  await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 1, totalAmount: 100, payment }), (e: ApiError) => e.status === 409 && /Day is already closed/.test(e.message));
+  await assert.rejects(service.execute('addDirectBillItem', account, { productId: 1, variantId: 2, billType: 2, qty: 1 }), (e: ApiError) => e.status === 409);
 });

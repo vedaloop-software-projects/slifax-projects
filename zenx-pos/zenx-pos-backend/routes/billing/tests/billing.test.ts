@@ -462,3 +462,8 @@ test('non-discountable products never get a discount, and Bill Buster only appli
   assert.equal(Number(updates[0]?.data.manual_discount_value),5)
   await assert.rejects(()=>store.execute('applyBillBuster',account,{productId:2,variantId:102,freeQty:0,discountPercentage:50}),/Bill Buster offer is not available/)
 })
+
+test('a customer that does not exist is a 404, not a server error', async () => {
+  const store = { execute: async () => { throw new Error('Customer not found.') } } as unknown as BillingStore
+  await assert.rejects(new BillingService(store, new Auth()).execute('getCustomerByMobile', account, { mobile: '9876543210' }), (e: ApiError) => e.status === 404)
+})

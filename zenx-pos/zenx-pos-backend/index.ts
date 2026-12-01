@@ -147,6 +147,8 @@ import { PrismaAiCreditStore } from './models/ai/credits.ts'
 import { PrismaAiDataStore } from './models/ai/data-store.ts'
 import { AiService } from './routes/ai/service.ts'
 import { createAiRouter } from './routes/ai/router.ts'
+import { Router } from 'express'
+import { adminOriginGuard } from './routes/admin/session.ts'
 import { SubscriptionService } from './routes/subscription/service.ts'
 import { PrismaSubscriptionStore } from './models/subscription/prisma-store.ts'
 import { SmtpInvoiceMailer } from './models/subscription/mailer.ts'
@@ -205,7 +207,7 @@ const apiRouters = database ? (() => {
   const workforce = new WorkforceService(new PrismaWorkforceStore(database.prisma), store, Number(process.env.WORKFORCE_PAGE_SIZE ?? 25))
   const productSearch = new ProductSearchService(new PrismaProductSearchStore(database.prisma), store, Number(process.env.PRODUCT_SEARCH_LIMIT ?? 100))
   const customers = new CustomerService(new PrismaCustomerStore(database.prisma), store, Number(process.env.CUSTOMER_PAGE_SIZE ?? 25))
-  const products = new ProductService(new PrismaProductCatalogStore(database.prisma), store, new DiskProductSample(publicDirectory, authConfig.publicBaseUrl), new DiskProductImageStorage(publicDirectory), authConfig.publicBaseUrl, cache, Number(process.env.PRODUCT_CACHE_TTL_SECONDS ?? 60), Number(process.env.PRODUCT_PAGE_SIZE ?? 25), Number(process.env.PRODUCT_SCAN_LIMIT ?? 10_000), new PrismaProductImportStore(database.prisma), Number(process.env.PRODUCT_IMPORT_ROW_LIMIT ?? 5_000))
+  const products = new ProductService(new PrismaProductCatalogStore(database.prisma), store, new DiskProductSample(publicDirectory, authConfig.publicBaseUrl), new DiskProductImageStorage(publicDirectory), authConfig.publicBaseUrl, cache, redisConfig?.productTtlSeconds ?? 120, Number(process.env.PRODUCT_PAGE_SIZE ?? 25), Number(process.env.PRODUCT_SCAN_LIMIT ?? 10_000), new PrismaProductImportStore(database.prisma), Number(process.env.PRODUCT_IMPORT_ROW_LIMIT ?? 5_000))
   const settings = new SettingsService(new PrismaSettingsStore(database.prisma), store)
   const preferences = new PreferencesService(new PrismaPreferenceStore(database.prisma), store)
   const hotKeys = new HotKeyService(new PrismaHotKeyStore(database.prisma), store, Number(process.env.SETTINGS_PAGE_SIZE ?? 25))
@@ -283,7 +285,10 @@ const webRouters = database ? (() => {
   const adminPath = process.env.ADMIN_PATH ?? '/admin'
   const adminService = new AdminService(new PrismaAdminStore(database.prisma), Number(process.env.ADMIN_PAGE_SIZE ?? 25))
   const clientAdminService = new ClientAdminService(new PrismaClientAdminStore(database.prisma), Number(process.env.ADMIN_PAGE_SIZE ?? 25), new DiskLogoStorage(publicDirectory))
-  return [createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
+  // Admin writes must come from the admin's own origin (CSRF); see routes/admin/session.ts.
+  const adminGuard = Router()
+  adminGuard.use(adminOriginGuard(adminPath, (process.env.ADMIN_ALLOWED_ORIGINS ?? '').split(','), process.env.NODE_ENV === 'production'))
+  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
 })() : undefined
 const readiness = database ? { async check() { await database.check(); await redis?.check() } } : undefined
 const server = createServer(createApp(readiness, apiRouters, publicDirectory, webRouters, support))
