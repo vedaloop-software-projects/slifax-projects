@@ -121,10 +121,12 @@ const idList = (max: number, label: string) => z.union([z.string(), z.array(z.st
   .refine(values => values.length <= max, `At most ${max} ${label} at a time.`)
   .transform(values => values.map(value => BigInt(value)))
 
+// Purchase UOM on a line, e.g. Box with 24 in a case. Quantities are always in the base unit.
+const purchaseUnitFields = { purchaseUnit: optionalText(30), caseQty: z.coerce.number().finite().positive('Case Qty must be more than 0.').max(100_000).default(1) }
 const poLine = z.object({
   id: optionalId, variantId: id, qty: qty.refine(value => value > 0, 'Quantity must be more than 0.'), freeQty: qty.default(0), rate: money,
   discountPercent: percent.default(0), discountAmount: money.default(0), suggestedQty: optionalNumber(qty),
-  reason: optionalText(100),
+  reason: optionalText(100), ...purchaseUnitFields,
 })
 const poSchema = z.object({
   date: dateString.optional(), supplierId: id, expectedDate: z.union([dateString, z.literal(''), z.null()]).optional(), creditDays: z.coerce.number().int().min(0).max(365).default(0),
@@ -137,7 +139,7 @@ const reasonSchema = z.object({ reason: optionalText(255) })
 const grnLine = z.object({
   poLineId: optionalId, variantId: id, receivedQty: qty, rejectedQty: qty.default(0), rejectionReason: optionalText(255), freeQty: qty.default(0),
   rate: money, mrp: money.default(0), discountPercent: percent.default(0), discountAmount: money.default(0), batchNo: optionalText(50),
-  expiryDate: z.union([dateString, z.literal(''), z.null()]).optional(),
+  expiryDate: z.union([dateString, z.literal(''), z.null()]).optional(), ...purchaseUnitFields,
 })
 const grnSchema = z.object({
   date: dateString.optional(), poId: optionalId, supplierId: id, invoiceAvailable: flag, supplierInvoiceNo: optionalText(50),
@@ -178,7 +180,7 @@ const autoPoSchema = z.object({
 })
 const autoPoCreateSchema = z.object({
   method: z.enum(['avg_sales', 'mbq', 'forecast']), sourceRef: optionalText(255),
-  rows: z.array(z.object({ variantId: id, supplierId: id, qty: qty.refine(value => value > 0, 'Quantity must be more than 0.'), rate: money, suggestedQty: optionalNumber(qty), reason: optionalText(100) })).min(1, 'Select at least one product.').max(1000),
+  rows: z.array(z.object({ variantId: id, supplierId: id, qty: qty.refine(value => value > 0, 'Quantity must be more than 0.'), rate: money, suggestedQty: optionalNumber(qty), reason: optionalText(100), ...purchaseUnitFields })).min(1, 'Select at least one product.').max(1000),
 })
 
 const allocationSchema = z.array(z.object({ invoiceId: optionalId, amount: money.refine(value => value > 0, 'Each allocation must be more than 0.') })).max(500).default([])
@@ -338,7 +340,7 @@ export class PurchaseService {
       created.push(await this.stores.orders.save(account, null, {
         date: businessCalendarDay(), supplierId, expectedDate: null, creditDays: supplier.creditDays, paymentTerms: supplier.paymentTerms, referenceNo: null, remarks: null,
         poType: value.method, sourceRef: value.sourceRef ?? (value.method === 'avg_sales' ? 'Auto PO (average sales)' : value.method === 'forecast' ? 'Auto PO (ZenxPOS AI forecast)' : 'Auto PO (min/max stock)'),
-        lines: rows.map(row => ({ id: null, variantId: row.variantId, qty: row.qty, freeQty: 0, rate: row.rate, discountPercent: 0, discountAmount: 0, suggestedQty: row.suggestedQty, reason: row.reason })),
+        lines: rows.map(row => ({ id: null, variantId: row.variantId, qty: row.qty, freeQty: 0, rate: row.rate, discountPercent: 0, discountAmount: 0, suggestedQty: row.suggestedQty, reason: row.reason, purchaseUnit: row.purchaseUnit, caseQty: row.caseQty })),
       }, 'save', null))
     }
     return { created }
@@ -435,7 +437,7 @@ export class PurchaseService {
     if (!isReportKey(key)) throw new ApiError(404, 'Unknown report.')
     const value = parse(z.object({
       fromDate: z.union([dateString, z.literal('')]).optional(), toDate: z.union([dateString, z.literal('')]).optional(), supplierId: optionalId,
-      status: optionalText(200), categoryId: optionalId, brandId: optionalId,
+      status: optionalText(200), categoryId: optionalId, brandId: optionalId, search: optionalText(100),
     }), query)
     const today = businessCalendarDay()
     const from = value.fromDate ? parseDate(value.fromDate) : new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1))
@@ -443,7 +445,7 @@ export class PurchaseService {
     if (from > to) throw new ApiError(422, 'From date must be on or before the to date.')
     if (to > today) throw new ApiError(422, 'To date cannot be in the future.')
     if ((to.getTime() - from.getTime()) / 86_400_000 > 366) throw new ApiError(422, 'Choose a period of at most a year.')
-    return this.stores.reports.run(account.client.id, key, { from, to, supplierId: value.supplierId, status: value.status, categoryId: value.categoryId, brandId: value.brandId })
+    return this.stores.reports.run(account.client.id, key, { from, to, supplierId: value.supplierId, status: value.status, categoryId: value.categoryId, brandId: value.brandId, search: value.search })
   }
 
   // Charts for purchase orders, suppliers and supplier bills. Payables are as of today.

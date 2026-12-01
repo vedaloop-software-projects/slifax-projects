@@ -7,6 +7,7 @@ import { activeSupplier, audit, claimStatus, dateText, isAdmin, ledgerEntry, mov
 export type GrnLineInput = {
   poLineId: bigint | null; variantId: bigint; receivedQty: number; rejectedQty: number; rejectionReason: string | null; freeQty: number
   rate: number; mrp: number; discountPercent: number; discountAmount: number; batchNo: string | null; expiryDate: Date | null
+  purchaseUnit?: string | null; caseQty?: number
 }
 export type GrnInput = {
   date: Date; poId: bigint | null; supplierId: bigint; invoiceAvailable: boolean; supplierInvoiceNo: string | null; supplierInvoiceDate: Date | null
@@ -32,7 +33,6 @@ export class PurchaseReceiptStore {
 
   async saveGrn(account: Account, id: bigint | null, input: GrnInput, post: boolean) {
     const clientId = account.client.id
-    if (!input.poId && !isAdmin(account)) fail('A GRN without a purchase order needs an admin.', 403)
     const result = await this.prisma.$transaction(async t => {
       const supplier = await activeSupplier(t, clientId, input.supplierId)
       const info = await variantInfo(t, clientId, input.lines.map(line => line.variantId))
@@ -81,7 +81,8 @@ export class PurchaseReceiptStore {
         grn_id: grn!.id, client_id: clientId, line_num: index + 1, po_line_id: line.poLineId, product_id: product.productId, variant_id: line.variantId,
         received_qty: qty.received, accepted_qty: qty.accepted, rejected_qty: qty.rejected, rejection_reason: qty.rejected > 0 ? line.rejectionReason : null,
         free_qty: line.freeQty, rate: line.rate, mrp: line.mrp, discount_percent: line.discountPercent, discount_amount: value.discount, tax_percent: product.taxPercent,
-        taxable_amount: value.taxable, tax_amount: value.tax, line_amount: value.total, batch_no: line.batchNo, expiry_date: line.expiryDate, created_at: now, updated_at: now,
+        taxable_amount: value.taxable, tax_amount: value.tax, line_amount: value.total, batch_no: line.batchNo, expiry_date: line.expiryDate,
+        purchase_unit: line.purchaseUnit?.trim() || null, case_qty: line.caseQty && line.caseQty > 0 ? line.caseQty : 1, created_at: now, updated_at: now,
       })) })
       await t.audits.create({ data: audit(account, id ? 'edit' : 'add', `${id ? 'Updated' : 'Created'} GRN ${docNumber('GRN', grn.grn_number)}`, now) })
       if (post) await this.postGrnIn(t, account, grn.id)
@@ -225,6 +226,7 @@ export class PurchaseReceiptStore {
           receivedQty: num(line.received_qty), acceptedQty: accepted, rejectedQty: rejected, rejectionReason: line.rejection_reason, freeQty: free, rate: num(line.rate), mrp: num(line.mrp),
           discountPercent: num(line.discount_percent), discountAmount: num(line.discount_amount), taxPercent: num(line.tax_percent), taxable: num(line.taxable_amount),
           tax: num(line.tax_amount), total: num(line.line_amount), batchNo: line.batch_no, expiryDate: dateText(line.expiry_date),
+          purchaseUnit: line.purchase_unit, caseQty: num(line.case_qty) || 1,
           invoicedQty: num(line.invoiced_qty), invoiceableQty: invoiceableQty({ accepted, invoiced: num(line.invoiced_qty) }),
           returnedQty: num(line.returned_qty), returnableQty: returnableQty({ accepted, returned: num(line.returned_qty) }),
           rejectedReturnableQty: rejectedReturnableQty({ rejected, rejectedReturned: num(line.rejected_returned_qty) }),

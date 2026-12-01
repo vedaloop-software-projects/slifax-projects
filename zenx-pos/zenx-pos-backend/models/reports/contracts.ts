@@ -181,6 +181,8 @@ export type DashboardData = {
 }
 
 export interface ReportStore {
+  // Variant name (pack size) by variant id, for detail rows.
+  variantNames?(clientId: bigint, variantIds: bigint[]): Promise<Map<string, string>>
   dashboard(clientId: bigint, now: Date): Promise<DashboardData>
   salesSource(clientId: bigint, filters: SalesReportFilters, limit: number): Promise<{ rows: SalesSourceRow[]; truncated: boolean }>
   reportVariants(clientId: bigint, itemCode: string): Promise<SalesReportOptions['variants']>

@@ -190,12 +190,18 @@ export class PrismaReportStore implements ReportStore {
   }
 
 
+  async variantNames(clientId: bigint, variantIds: bigint[]) {
+    if (!variantIds.length) return new Map<string, string>()
+    const rows = await this.prisma.productVariants.findMany({ where: { client_id: clientId, id: { in: variantIds } }, select: { id: true, pack_size: true } })
+    return new Map(rows.map(row => [String(row.id), row.pack_size]))
+  }
+
   async salesOptions(clientId: bigint) {
     const [categories, subCategories, brands, taxes] = await Promise.all([
-      this.prisma.categories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { category_name: 'asc' } }),
-      this.prisma.subCategories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { sub_category_name: 'asc' } }),
-      this.prisma.brands.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { brand_name: 'asc' } }),
-      this.prisma.taxes.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { tax_percent: 'asc' } }),
+      this.prisma.categories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { category_name: 'asc' }, select: { id: true, category_name: true } }),
+      this.prisma.subCategories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { sub_category_name: 'asc' }, select: { id: true, sub_category_name: true, category_id: true } }),
+      this.prisma.brands.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { brand_name: 'asc' }, select: { id: true, brand_name: true } }),
+      this.prisma.taxes.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { tax_percent: 'asc' }, select: { tax_name: true, tax_percent: true } }),
     ])
     return {
       categories: categories.map((row) => ({ label: row.category_name, value: safe(row.id) })),
@@ -370,32 +376,37 @@ export class PrismaReportStore implements ReportStore {
       ...(filters.brandId ? { brand_id: filters.brandId } : {}),
       ...scope.productWhere,
       ...(filters.itemName ? { product_full_name: { contains: filters.itemName } } : {}),
-    } })
+    }, select: { id: true, product_code: true, product_full_name: true, category_id: true, sub_category_id: true, brand_id: true } })
     if (!products.length) return { variants: [], movements: [], truncated: false }
     const productIds = products.map(row => row.id)
     const lineWhere = { client_id: clientId, product_id: { in: productIds }, ...scope.variantWhere, ...(filters.variantId ? { variant_id: filters.variantId } : {}) }
-    const [variants, categories, subCategories, brands, inMasters, outMasters, adjustMasters, saleMasters, prevSaleMasters, kotMasters] = await Promise.all([
-      this.prisma.productVariants.findMany({ where: { ...lineWhere, trash: 0 } }),
-      this.prisma.categories.findMany({ where: { client_id: clientId } }),
-      this.prisma.subCategories.findMany({ where: { client_id: clientId } }),
-      this.prisma.brands.findMany({ where: { client_id: clientId } }),
+    const [variants, categories, subCategories, brands, inMasters, outMasters, adjustMasters, saleMasters, prevSaleMasters, kotMasters, grnMasters, returnMasters] = await Promise.all([
+      this.prisma.productVariants.findMany({ where: { ...lineWhere, trash: 0 }, select: { id: true, product_id: true, variant_code: true, variant_qty: true } }),
+      this.prisma.categories.findMany({ where: { client_id: clientId }, select: { id: true, category_name: true } }),
+      this.prisma.subCategories.findMany({ where: { client_id: clientId }, select: { id: true, sub_category_name: true } }),
+      this.prisma.brands.findMany({ where: { client_id: clientId }, select: { id: true, brand_name: true } }),
       this.prisma.transferInMast.findMany({ where: { client_id: clientId, status: 1, transfer_in_date: { gte: filters.fromDay } }, select: { id: true, transfer_in_date: true } }),
       this.prisma.transferOutMast.findMany({ where: { client_id: clientId, status: 1, transfer_out_date: { gte: filters.fromDay } }, select: { id: true, transfer_out_date: true } }),
       this.prisma.stockAdjustmentsMast.findMany({ where: { client_id: clientId, status: 1, stock_adjustment_date: { gte: filters.fromDay } }, select: { id: true, stock_adjustment_date: true, stock_type: true } }),
       this.prisma.billMaster.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from }, bill_mode: { in: [1, 4] } }, select: { bill_num: true, bill_date: true, bill_mode: true } }),
       this.prisma.prevBillMaster.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from }, bill_mode: { in: [1, 4] } }, select: { bill_num: true, bill_date: true, bill_mode: true } }),
       this.prisma.kotBillMast.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from }, bill_mode: { not: 5 } }, select: { bill_no: true } }),
+      // Purchase: posted GRNs bring stock in; posted returns take it out (cancelled ones reversed both).
+      this.prisma.grns.findMany({ where: { client_id: clientId, status: 'posted', grn_date: { gte: filters.fromDay } }, select: { id: true, grn_date: true } }),
+      this.prisma.purchaseReturns.findMany({ where: { client_id: clientId, status: { in: ['pending_debit_note', 'completed'] }, prn_date: { gte: filters.fromDay } }, select: { id: true, prn_date: true } }),
     ])
     const take = limit + 1
-    const [inLines, outLines, adjustLines, saleLines, prevSaleLines, kotLines] = await Promise.all([
+    const [inLines, outLines, adjustLines, saleLines, prevSaleLines, kotLines, grnLines, returnLines] = await Promise.all([
       inMasters.length ? this.prisma.transferInTran.findMany({ where: { ...lineWhere, transfer_in_id: { in: inMasters.map(row => row.id) } }, select: { transfer_in_id: true, variant_id: true, qty: true, free_qty: true }, take }) : [],
       outMasters.length ? this.prisma.transferOutTran.findMany({ where: { ...lineWhere, transfer_out_id: { in: outMasters.map(row => row.id) } }, select: { transfer_out_id: true, variant_id: true, qty: true }, take }) : [],
       adjustMasters.length ? this.prisma.stockAdjustmentsTran.findMany({ where: { ...lineWhere, stock_adjustment_id: { in: adjustMasters.map(row => row.id) } }, select: { stock_adjustment_id: true, variant_id: true, qty: true }, take }) : [],
       this.prisma.billTran.findMany({ where: { ...lineWhere, bill_date: { gte: filters.from }, void_flag: 0 }, select: { bill_num: true, bill_date: true, variant_id: true, qty: true, bill_mode: true }, take }),
       this.prisma.prevBillTran.findMany({ where: { ...lineWhere, bill_date: { gte: filters.from }, void_flag: 0 }, select: { bill_num: true, bill_date: true, variant_id: true, qty: true, bill_mode: true }, take }),
       kotMasters.length ? this.prisma.kotBillTran.findMany({ where: { ...lineWhere, bill_no: { in: kotMasters.map(row => row.bill_no) }, bill_date: { gte: filters.from } }, select: { bill_date: true, variant_id: true, qty: true }, take }) : [],
+      grnMasters.length ? this.prisma.grnLines.findMany({ where: { ...lineWhere, grn_id: { in: grnMasters.map(row => row.id) } }, select: { grn_id: true, variant_id: true, accepted_qty: true, free_qty: true }, take }) : [],
+      returnMasters.length ? this.prisma.purchaseReturnLines.findMany({ where: { ...lineWhere, prn_id: { in: returnMasters.map(row => row.id) } }, select: { prn_id: true, variant_id: true, return_qty: true }, take }) : [],
     ])
-    const lineCount = inLines.length + outLines.length + adjustLines.length + saleLines.length + prevSaleLines.length + kotLines.length
+    const lineCount = inLines.length + outLines.length + adjustLines.length + saleLines.length + prevSaleLines.length + kotLines.length + grnLines.length + returnLines.length
     if (lineCount > limit) return { variants: [], movements: [], truncated: true }
     const calendar = (value: Date) => value.toISOString().slice(0, 10)
     const businessDay = (value: Date) => { const { year, month, day } = zonedParts(value); return `${year}-${month}-${day}` }
@@ -418,6 +429,12 @@ export class PrismaReportStore implements ReportStore {
       else movements.push({ variantId: line.variant_id, day, kind: line.bill_mode === 4 ? 'freeSales' : 'sales', qty })
     }
     for (const line of kotLines) movements.push({ variantId: line.variant_id, day: businessDay(line.bill_date), kind: 'sales', qty: Number(line.qty) })
+    const grnDates = new Map(grnMasters.map(row => [row.id, calendar(row.grn_date)])), returnDates = new Map(returnMasters.map(row => [row.id, calendar(row.prn_date)]))
+    for (const line of grnLines) {
+      const day = grnDates.get(line.grn_id); if (!day) continue
+      movements.push({ variantId: line.variant_id, day, kind: 'purchase', qty: Number(line.accepted_qty) }, { variantId: line.variant_id, day, kind: 'purchaseFree', qty: Number(line.free_qty) })
+    }
+    for (const line of returnLines) { const day = returnDates.get(line.prn_id); if (day) movements.push({ variantId: line.variant_id, day, kind: 'purchaseReturn', qty: Number(line.return_qty) }) }
     const productMap = new Map(products.map(row => [row.id, row]))
     const names = (rows: Array<{ id: bigint }>, field: string) => new Map(rows.map(row => [row.id, String((row as Record<string, unknown>)[field] ?? '')]))
     const categoryMap = names(categories, 'category_name'), subCategoryMap = names(subCategories, 'sub_category_name'), brandMap = names(brands, 'brand_name')

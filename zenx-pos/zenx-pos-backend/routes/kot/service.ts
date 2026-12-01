@@ -44,6 +44,10 @@ const result = (v: string) => {
     session_missing: [404, "Table session not found."],
     same: [400, "Source and destination tables cannot be the same."],
     reserved: [409, "Destination table is reserved."],
+    day_closed: [
+  409,
+  "Day is closed. Billing resumes on the next business date.",
+],
   };
   if (v !== "created" && v !== "updated" && v !== "shifted")
     throw new ApiError(...(e[v] ?? [422, "Invalid KOT operation."]));

@@ -28,6 +28,7 @@ const asDate = (v: unknown) => {
   return zonedTime(y!, m!, d!);
 };
 const range = (d: Date) => businessDayRange(d);
+const dayCloseBlocked = new Set<AdvancedKotOperation>(["addMoreItems", "addToTemp", "applyCoupon", "applyBillDiscount", "saveTableBill", "addDirectBillItem", "saveTakeawayBill", "KotResumeSuspendedBill"]);
 const audit = (a: Account, type: string, description: string, n: Date) => ({
   client_id: a.client.id,
   user_id: a.user.id,
@@ -343,6 +344,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
   ): Promise<unknown> {
     const c = a.client.id,
       u = a.user.id;
+    // Orders and bills stop once today's business day is closed (same rule as retail billing).
+    if (dayCloseBlocked.has(o) && (await this.p.dayCloseDetails.findFirst({ where: { client_id: c, day_close_date: range(new Date()) }, select: { id: true } })))
+      throw new Error("Day is already closed. Billing resumes on the next business date.");
     switch (o) {
       case "addMoreItems":
         return this.p.$transaction(

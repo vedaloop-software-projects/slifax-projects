@@ -58,8 +58,8 @@ export async function taxTypeForSupplier(db: Db, clientId: bigint, supplierState
 
 export type VariantInfo = {
   productId: bigint; variantId: bigint; name: string; shortName: string; productCode: string; variantCode: string
-  eanCode: string | null; packSize: string; mrp: number; costPrice: number; salePrice: number; taxPercent: number; stock: number
-  categoryId: bigint; subCategoryId: bigint | null; brandId: bigint | null
+  eanCode: string | null; packSize: string; mrp: number; basicCost: number; costPrice: number; salePrice: number; taxPercent: number; stock: number
+  categoryId: bigint; subCategoryId: bigint | null; brandId: bigint | null; hsn: string; baseUnit: string | null
 }
 
 // Active variants of this client with the product's GST rate (never trusted from the app).
@@ -67,10 +67,15 @@ export async function variantInfo(db: Db, clientId: bigint, variantIds: bigint[]
   const ids = [...new Set(variantIds)]
   if (!ids.length) return new Map()
   const active = includeInactive ? {} : { status: 1, trash: 0 }
-  const variants = await db.productVariants.findMany({ where: { client_id: clientId, id: { in: ids }, ...active } })
-  const products = await db.products.findMany({ where: { client_id: clientId, id: { in: [...new Set(variants.map(row => row.product_id))] }, ...active } })
-  const taxes = await db.taxes.findMany({ where: { client_id: clientId, id: { in: [...new Set(products.map(row => row.tax_id))] } } })
-  const productMap = new Map(products.map(row => [row.id, row])), taxMap = new Map(taxes.map(row => [row.id, row.tax_percent]))
+  // Only the columns used: a whole-row read fails on legacy rows with zero dates.
+  const variants = await db.productVariants.findMany({ where: { client_id: clientId, id: { in: ids }, ...active }, select: { id: true, product_id: true, variant_code: true, ean_code: true, pack_size: true, mrp: true, basic_cost: true, cost_price: true, sale_price: true, variant_qty: true } })
+  const products = await db.products.findMany({ where: { client_id: clientId, id: { in: [...new Set(variants.map(row => row.product_id))] }, ...active }, select: { id: true, product_full_name: true, product_short_name: true, product_code: true, tax_id: true, category_id: true, sub_category_id: true, brand_id: true, hsn_code: true, unit_type_id: true } })
+  const unitIds = [...new Set(products.flatMap(row => row.unit_type_id ? [row.unit_type_id] : []))]
+  const [taxes, units] = await Promise.all([
+    db.taxes.findMany({ where: { client_id: clientId, id: { in: [...new Set(products.map(row => row.tax_id))] } }, select: { id: true, tax_percent: true } }),
+    unitIds.length ? db.unitTypes.findMany({ where: { id: { in: unitIds } }, select: { id: true, unit_type_name: true } }) : Promise.resolve([]),
+  ])
+  const productMap = new Map(products.map(row => [row.id, row])), taxMap = new Map(taxes.map(row => [row.id, row.tax_percent])), unitMap = new Map(units.map(row => [row.id, row.unit_type_name]))
   const result = new Map<bigint, VariantInfo>()
   for (const variant of variants) {
     const product = productMap.get(variant.product_id)
@@ -78,8 +83,9 @@ export async function variantInfo(db: Db, clientId: bigint, variantIds: bigint[]
     result.set(variant.id, {
       productId: product.id, variantId: variant.id, name: product.product_full_name, shortName: product.product_short_name,
       productCode: product.product_code, variantCode: variant.variant_code, eanCode: variant.ean_code, packSize: variant.pack_size,
-      mrp: variant.mrp, costPrice: variant.cost_price, salePrice: variant.sale_price, taxPercent: taxMap.get(product.tax_id) ?? 0,
+      mrp: variant.mrp, basicCost: variant.basic_cost, costPrice: variant.cost_price, salePrice: variant.sale_price, taxPercent: taxMap.get(product.tax_id) ?? 0,
       stock: variant.variant_qty, categoryId: product.category_id, subCategoryId: product.sub_category_id, brandId: product.brand_id,
+      hsn: product.hsn_code, baseUnit: product.unit_type_id ? unitMap.get(product.unit_type_id) ?? null : null,
     })
   }
   return result
@@ -152,7 +158,7 @@ export async function userNames(db: Db, clientId: bigint, ids: (bigint | null)[]
 }
 
 export const variantView = (info: VariantInfo | undefined) => info
-  ? { productId: info.productId, variantId: info.variantId, productName: info.name, productCode: info.productCode, variantCode: info.variantCode, eanCode: info.eanCode, packSize: info.packSize }
+  ? { productId: info.productId, variantId: info.variantId, productName: info.name, productCode: info.productCode, variantCode: info.variantCode, eanCode: info.eanCode, packSize: info.packSize, hsn: info.hsn, baseUnit: info.baseUnit }
   : { productName: 'Unknown product' }
 
 // unpaid / partially_paid / paid from what was paid and adjusted (posted invoices only).
