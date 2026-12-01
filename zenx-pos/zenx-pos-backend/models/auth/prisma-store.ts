@@ -1,3 +1,4 @@
+import { complimentaryPinKey } from '../kot/complimentary.ts'
 import type { ClientUsers, Prisma, PrismaClient } from '@prisma/client'
 import type { Account, AuthStore, PermissionRow, Profile } from './contracts.ts'
 import type { JsonCache } from '../cache/cache-aside.ts'
@@ -102,12 +103,16 @@ export class PrismaAuthStore implements AuthStore {
     if (cached) return cached
     const user = await this.prisma.users.findFirst({ where: { id: clientId, trash: 0 } })
     if (!user) return null
-    const [state, businessType] = await Promise.all([
+    const [state, businessType, complimentaryPin] = await Promise.all([
       this.prisma.states.findFirst({ where: { id: BigInt(user.state_id) } }),
       this.prisma.businessTypes.findFirst({ where: { id: BigInt(user.business_type_id) } }),
+      this.prisma.platformSettings.findUnique({
+        where: { setting_key: complimentaryPinKey(clientId) }, select: { id: true },
+      }),
     ])
     const profile = {
       id: Number(user.id), name: user.name, mobile: user.mobile, email: user.email,
+      hasComplimentaryPin: Number(complimentaryPin !== null),
       businessName: user.business_name, businessTypeId: user.business_type_id,
       businessTypeTitle: businessType?.business_type ?? null, contactPerson: user.contact_person,
       alternateMobile: user.alternate_mobile, stateId: user.state_id, stateName: state?.state_name ?? null,

@@ -659,13 +659,9 @@ export class PrismaKotStore implements KotStore {
             ? reservation.customer_id && await tx.customers.findFirst({
                 where: { id: reservation.customer_id, client_id: a.client.id },
               })
-            : await this.customer(
-                tx,
-                a.client.id,
-                i.customerName!,
-                i.customerMobile!,
-                a.user.id,
-              ),
+            : i.customerName && i.customerMobile
+              ? await this.customer(tx, a.client.id, i.customerName, i.customerMobile, a.user.id)
+              : null,
           now = new Date(),
           session = await tx.tableSessions.create({
             data: {

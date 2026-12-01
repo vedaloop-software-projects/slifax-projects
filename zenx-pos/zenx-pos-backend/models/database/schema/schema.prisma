@@ -803,6 +803,7 @@ model KotSettings {
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   kot_prefix String?  @db.VarChar(255)
+  kot_format_number String?  @db.VarChar(16)
   enable_kot Int @default(0) @db.TinyInt
   enable_kds Int @default(0) @db.TinyInt
   print_kot_category_wise Int @default(0) @db.TinyInt

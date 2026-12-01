@@ -1,5 +1,8 @@
 import type { PrismaClient } from "@prisma/client";
 import type { Account } from "../auth/contracts.ts";
+import { applyComplimentary, cents, complimentaryOffers, type ComplimentarySelection } from "./complimentary.ts";
+import { applyKotBillBuster, kotBillBusterOffers, type BillBusterSelection } from "./bill-buster.ts";
+import { findKotCoupon, listKotCoupons, priceKotCoupon } from "./coupon.ts";
 import {
   decrementVariantStock,
   incrementVariantStock,
@@ -72,8 +75,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       async (t) => {
         const rows = await t.kotTempTran.findMany({
           where: { client_id: a.client.id, user_id: a.user.id },
+          orderBy: { id: "asc" },
         });
-        if (!rows.length) throw new Error("No KOT bill items found.");
+        if (!rows.length && !x.complimentary) throw new Error("No KOT bill items found.");
         let session = null;
         if (table) {
           session = await t.tableSessions.findFirst({
@@ -146,7 +150,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           tax = rows.reduce((s, r) => s + Number(r.gst_amount), 0),
           charges = num(x.additionalCharges),
           roundOff = num(x.roundOffValue),
-          total =
+          gross =
             Math.round(
               (subtotal -
                 discount +
@@ -155,6 +159,43 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 roundOff) *
                 1000,
             ) / 1000;
+        if (x.couponCode && (x.complimentary || x.billBuster || rows.some(row => row.coupon_id)))
+          throw new Error("Coupon cannot be combined with another offer.");
+        if (x.complimentary && x.billBuster) throw new Error("Choose either Bill Buster or Complimentary.");
+        if (x.complimentary && Math.abs(roundOff) > 0.005)
+          throw new Error("Invalid round-off for complimentary checkout.");
+        const complimentary = x.complimentary ? await applyComplimentary(
+          t, a.client.id,
+          await complimentaryOffers(t, a.client.id, rows, table ? 1 : num(x.billType), cents(gross), settings?.exclusive_gst_billing === 1),
+          x.complimentary as ComplimentarySelection,
+        ) : null;
+        const billBuster = x.billBuster ? await applyKotBillBuster(
+          t, a.client.id, rows, x.billBuster as BillBusterSelection, settings?.exclusive_gst_billing === 1,
+        ) : null;
+        const offer = complimentary ?? billBuster;
+        const coupon = x.couponCode ? await priceKotCoupon(
+          t, a.client.id, str(x.couponCode), rows, settings?.exclusive_gst_billing === 1,
+        ) : null;
+        const gift = complimentary?.addedItem;
+        const gifts = gift ? [{ ...gift, freeQty: gift.quantity }] : billBuster?.gifts ?? [];
+        const billedRows = [...(coupon?.lines ?? billBuster?.lines ?? rows), ...gifts.map(item => ({
+          product_id: BigInt(item.productId),
+          variant_id: BigInt(item.variantId),
+          qty: item.freeQty,
+          price: 0,
+          waiter_id: session?.waiter_id ?? a.user.id,
+          discount_percentage: 0,
+          discount_amount: 0,
+          gst_percentage: 0,
+          gst_amount: 0,
+        }))];
+        const savedDiscount = billBuster || coupon ? billedRows.reduce((sum, row) => sum + Number(row.discount_amount), 0) : discount;
+        const savedTax = billBuster || coupon ? billedRows.reduce((sum, row) => sum + Number(row.gst_amount), 0) : tax;
+        const total = coupon
+          ? Math.round((subtotal - savedDiscount + (settings?.exclusive_gst_billing === 1 ? savedTax : 0) + charges + roundOff) * 1000) / 1000
+          : offer ? (cents(gross) - cents(offer.amount)) / 100 : gross;
+        if (!billedRows.length) throw new Error("No KOT bill items found.");
+        if (!payments.length && (!(offer || coupon) || Math.abs(total) > 0.005)) throw new Error("Payment is required.");
         if (Math.abs(num(x.totalAmount) - total) > 0.011)
           throw new Error("Bill totals changed; refresh and retry.");
         if (
@@ -197,13 +238,13 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             waiter_id: session?.waiter_id ?? a.user.id,
             customer_id: customer,
             subtotal,
-            discount_percentage: subtotal ? (discount * 100) / subtotal : 0,
-            discount,
-            tax,
+            discount_percentage: subtotal ? (savedDiscount * 100) / subtotal : 0,
+            discount: savedDiscount,
+            tax: savedTax,
             additional_charges: charges,
             round_off_value: roundOff,
             grand_total: total,
-            coupon_id: rows.find((r) => r.coupon_id)?.coupon_id ?? 0n,
+            coupon_id: coupon?.id ?? rows.find((r) => r.coupon_id)?.coupon_id ?? 0n,
             bill_mode: num(x.billMode, 1),
             created_by: a.user.id,
             created_at: now,
@@ -211,7 +252,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           },
         });
         await t.kotBillTran.createMany({
-          data: rows.map((r) => ({
+          data: billedRows.map((r) => ({
             client_id: a.client.id,
             user_id: a.user.id,
             bill_no: billNo,
@@ -229,7 +270,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             updated_at: now,
           })),
         });
-        await t.kotBillPayments.createMany({
+        if (payments.length) await t.kotBillPayments.createMany({
           data: payments.map((v) => ({
             client_id: a.client.id,
             bill_no: billNo,
@@ -241,7 +282,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             updated_at: now,
           })),
         });
-        for (const r of rows) {
+        for (const r of billedRows) {
           if (
             !(await decrementVariantStock(t, {
               clientId: a.client.id,
@@ -257,7 +298,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         await syncProductQoh(
           t,
           a.client.id,
-          rows.map((r) => r.product_id),
+          billedRows.map((r) => r.product_id),
         );
         await t.kotTempTran.deleteMany({
           where: { client_id: a.client.id, user_id: a.user.id },
@@ -284,7 +325,11 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           });
         }
         await t.audits.create({
-          data: audit(a, "add", `KOT bill ${billNo} saved`, now),
+          data: audit(a, "add", complimentary
+            ? `KOT bill ${billNo} saved with complimentary rule #${complimentary.id} (${complimentary.name}), amount ${complimentary.amount.toFixed(2)}`
+            : billBuster ? `KOT bill ${billNo} saved with Bill Buster #${(x.billBuster as BillBusterSelection).schemeId}, amount ${billBuster.amount.toFixed(2)}`
+              : coupon ? `KOT bill ${billNo} saved with coupon #${coupon.id}, amount ${coupon.discountAmount.toFixed(2)}`
+                : `KOT bill ${billNo} saved`, now),
         });
         return { id: master.id, billNumber: billNo, billDate: now, total };
       },
@@ -564,30 +609,50 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           packSize: variantById.get(row.variant_id)?.pack_size ?? null,
         }));
       }
+      case "getKotBillBusters": {
+        const session = opt(x.tableSessionId);
+        const rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session);
+        if (!x.billBuster) return kotBillBusterOffers(this.p, c, rows);
+        const settings = await this.p.billingSettings.findFirst({ where: { client_id: c } });
+        const result = await applyKotBillBuster(this.p, c, rows, x.billBuster as BillBusterSelection, settings?.exclusive_gst_billing === 1);
+        return {
+          ...result,
+          lines: result.lines.map(row => ({ id: String(row.id), discount: Number(row.discount_amount), tax: Number(row.gst_amount) })),
+        };
+      }
+      case "getKotComplimentary": {
+        const session = opt(x.tableSessionId),
+          rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session),
+          settings = await this.p.billingSettings.findFirst({ where: { client_id: c } }),
+          exclusiveTax = settings?.exclusive_gst_billing === 1,
+          gross = cents(rows.reduce((sum, row) => sum + Number(row.amount) - Number(row.discount_amount)
+            + (exclusiveTax ? Number(row.gst_amount) : 0), num(x.additionalCharges))),
+          offers = await complimentaryOffers(this.p, c, rows, session ? 1 : num(x.billType), gross, exclusiveTax);
+        return x.complimentary
+          ? applyComplimentary(this.p, c, offers, x.complimentary as ComplimentarySelection)
+          : offers;
+      }
       case "applyCoupon": {
-        const today = businessCalendarDay(),
-          coupon = await this.p.coupons.findFirst({
-            where: {
-              client_id: c,
-              coupon_code: str(x.couponCode),
-              status: 1,
-              from_date: { lte: today },
-              to_date: { gte: today },
-            },
-          });
-        if (!coupon || num(x.totalAmount) < Number(coupon.min_amount))
-          throw new Error("Coupon is not applicable.");
-        const discount = Math.min(
-          coupon.discount_percentage
-            ? (num(x.totalAmount) * Number(coupon.discount_percentage)) / 100
-            : Number(coupon.discount_value),
-          num(x.totalAmount),
-        );
+        if (x.checkout === true) {
+          const session = opt(x.tableSessionId);
+          const rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session);
+          if (x.list === true) return listKotCoupons(
+            this.p, c, rows.some(row => row.coupon_id) ? [] : rows, str(x.searchStr), num(x.page, 1),
+          );
+          if (rows.some(row => row.coupon_id)) throw new Error("Coupon is already applied to this bill.");
+          const settings = await this.p.billingSettings.findFirst({ where: { client_id: c } });
+          const coupon = await priceKotCoupon(this.p, c, str(x.couponCode), rows, settings?.exclusive_gst_billing === 1);
+          return {
+            id: coupon.id, code: coupon.code, discountAmount: coupon.discountAmount,
+            lines: coupon.lines.map(row => ({ id: String(row.id), discount: row.discount_amount, tax: row.gst_amount })),
+          };
+        }
+        const coupon = await findKotCoupon(this.p, c, str(x.couponCode), num(x.totalAmount));
         return {
           id: coupon.id,
-          discountAmount: discount,
+          discountAmount: coupon.discountAmount,
           discountPercentage: num(x.totalAmount)
-            ? (discount * 100) / num(x.totalAmount)
+            ? (coupon.discountAmount * 100) / num(x.totalAmount)
             : 0,
         };
       }
@@ -736,6 +801,28 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             })
           ).count,
         };
+      case "getKotSuspendedBills": {
+        const search = str(x.search);
+        const bills = await this.p.suspendedItems.groupBy({
+          by: ["suspended_number", "suspended_date", "customer_name", "customer_mobile"],
+          where: {
+            client_id: c, user_id: u, suspended_number: { startsWith: "K" },
+            ...(search ? { OR: [
+              { suspended_number: { contains: search } },
+              { customer_name: { contains: search } },
+              { customer_mobile: { contains: search } },
+            ] } : {}),
+          },
+          _count: { _all: true },
+          orderBy: [{ suspended_date: "desc" }, { suspended_number: "desc" }],
+          take: 100,
+        });
+        return bills.map(bill => ({
+          suspendedNumber: bill.suspended_number, suspendedDate: bill.suspended_date,
+          customerName: bill.customer_name, customerMobile: bill.customer_mobile,
+          totalItems: bill._count._all,
+        }));
+      }
       case "KotSuspendBill":
         return this.p.$transaction(async (t) => {
           const rows = await t.kotTempTran.findMany({
