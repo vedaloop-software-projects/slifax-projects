@@ -1,3 +1,5 @@
+import { hash } from 'bcryptjs'
+import { complimentaryPinKey } from '../kot/complimentary.ts'
 import type { PrismaClient } from '@prisma/client'
 import type { Account } from '../auth/contracts.ts'
 import type { AccountStore, AuditFilters, ProfileUpdate } from './contracts.ts'
@@ -82,6 +84,7 @@ export class PrismaAccountStore implements AccountStore {
   }
 
   async updateProfile(account: Account, profile: ProfileUpdate, logoPath?: string) {
+    const pinHash = profile.complimentaryPin ? await hash(profile.complimentaryPin, 10) : null
     const result = await this.prisma.$transaction(async (transaction) => {
       const current = await transaction.users.findFirst({ where: { id: account.client.id, trash: 0 } })
       if (!current) return { status: 'profile_missing' as const }
@@ -96,6 +99,13 @@ export class PrismaAccountStore implements AccountStore {
       if (emailDuplicate) return { status: 'email_duplicate' as const }
       if (mobileDuplicate) return { status: 'mobile_duplicate' as const }
       const now = new Date()
+      if (pinHash) {
+        const setting_key = complimentaryPinKey(account.client.id)
+        const value = { setting_value: pinHash, updated_by: account.user.id, updated_at: now }
+        await transaction.platformSettings.upsert({
+          where: { setting_key }, update: value, create: { setting_key, ...value, created_at: now },
+        })
+      }
       await transaction.users.update({ where: { id: account.client.id }, data: {
         name: '', mobile: profile.mobile, email: profile.email, business_name: profile.businessName,
         business_type_id: profile.businessTypeId, contact_person: profile.contactPerson,

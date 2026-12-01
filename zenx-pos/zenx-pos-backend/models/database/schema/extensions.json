@@ -876,6 +876,9 @@
       "attributes": ["@default(2)"]
     }
   ],
+  "kot_settings": [
+    { "name": "kot_format_number", "type": "String", "native": "VarChar(16)", "nullable": true }
+  ],
   "hardware_settings": [
     {
       "name": "print_mode",
