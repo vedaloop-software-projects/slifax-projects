@@ -816,9 +816,21 @@
         {"name":"updated_at","type":"DateTime","native":"DateTime(0)","attributes":["@default(now())"]}
       ],
       "indexes": [{"type":"index","fields":["client_id","id"],"name":"complimentary_rules_client_id_index"}]
+    },
+    "reservation_dining_settings": {
+      "columns": [
+        { "name": "client_id", "type": "BigInt", "native": "UnsignedBigInt", "attributes": ["@id"] },
+        { "name": "policy", "type": "Json" }
+      ]
     }
   },
   "$patches": {
+    "table_sessions": {
+      "indexes": [{ "type": "unique", "fields": ["client_id", "request_key"], "name": "table_sessions_client_request_key" }]
+    },
+    "table_reservations": {
+      "indexes": [{ "type": "unique", "fields": ["client_id", "request_key"], "name": "table_reservations_client_request_key" }]
+    },
     "products": {
       "removeColumns": ["ean_code"],
       "removeIndexes": ["products_ean_code_index"],
@@ -846,6 +858,19 @@
       "indexes": [{ "type": "index", "fields": ["client_id", "bill_buster_id"], "name": "child_bill_busters_client_parent_index" }]
     }
   },
+  "table_sessions": [
+    { "name": "dining_policy", "type": "Json", "nullable": true },
+    { "name": "guest_count", "type": "Int", "nullable": true },
+    { "name": "departed_at", "type": "DateTime", "native": "DateTime(0)", "nullable": true },
+    { "name": "cleaned_at", "type": "DateTime", "native": "DateTime(0)", "nullable": true },
+    { "name": "request_key", "type": "String", "native": "VarChar(100)", "nullable": true }
+  ],
+  "table_reservations": [
+    { "name": "request_key", "type": "String", "native": "VarChar(100)", "nullable": true },
+    { "name": "dining_policy", "type": "Json", "nullable": true },
+    { "name": "arrived_at", "type": "DateTime", "native": "DateTime(0)", "nullable": true },
+    { "name": "hold_until", "type": "DateTime", "native": "DateTime(0)", "nullable": true }
+  ],
   "product_variants": [
     {
       "name": "variant_code",
