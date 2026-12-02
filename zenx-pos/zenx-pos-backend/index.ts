@@ -1,3 +1,4 @@
+import { createDiningSettingsRouter } from './routes/settings/dining-router.ts'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { loadConfig } from './models/system/config.ts'
@@ -245,6 +246,7 @@ const apiRouters = database ? (() => {
   createProductRouter(auth, products),
   createSettingsRouter(auth, settings),
   createPreferencesRouter(auth, preferences),
+  createDiningSettingsRouter(auth, store, database.prisma),
   createHotKeyRouter(auth, hotKeys),
   createCouponRouter(auth, coupons),
   createKitRouter(auth, kits),

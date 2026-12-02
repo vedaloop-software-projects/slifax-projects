@@ -52,10 +52,15 @@ test('a reservation crossing midnight blocks the next day but allows adjacent bo
     reservation_status: 1,
     reservation_time: new Date('2026-10-08T23:30:00Z'),
     duration_minutes: 90,
+    dining_policy: null,
+    hold_until: null,
   };
   const database = {
     tables: { findFirst: async () => ({ table_under_maintenance: 0 }) },
+    reservationDiningSettings: { findUnique: async () => null },
+    tableSessions: { findMany: async () => [] },
     tableReservations: {
+      findFirst: async () => existing,
       findMany: async ({ where }: { where: { reservation_time: { lt: Date; gte?: Date }; id?: { not: bigint } } }) => {
         assert.equal(where.reservation_time.gte, undefined);
         return existing.reservation_time < where.reservation_time.lt && where.id?.not !== existing.id ? [existing] : [];

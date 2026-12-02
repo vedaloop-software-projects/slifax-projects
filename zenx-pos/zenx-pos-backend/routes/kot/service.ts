@@ -1,4 +1,4 @@
-import { zonedTime } from "../../models/system/business-time.ts";
+import { zonedParts, zonedTime } from "../../models/system/business-time.ts";
 import { z } from "zod";
 import type { Account, AuthStore } from "../../models/auth/contracts.ts";
 import type {
@@ -25,6 +25,7 @@ function at(d: string, t = "00:00") {
     x = zonedTime(year!, month!, mday!, `${t}:00`);
   if (
     Number.isFinite(+x) &&
+    t === `${zonedParts(x).hour}:${zonedParts(x).minute}` &&
     check.getUTCFullYear() === year &&
     check.getUTCMonth() === month! - 1 &&
     check.getUTCDate() === mday
@@ -37,13 +38,19 @@ const result = (v: string) => {
     table_missing: [404, "Table not found."],
     capacity: [422, "Table capacity is insufficient."],
     maintenance: [400, "Table is under maintenance."],
+    early: [409, "Check-in or arrival is outside the early arrival window."],
+    late: [409, "The arrival grace period ended. Extend the hold or mark the reservation no-show."],
+    arrival_required: [409, "Confirm customer arrival before checking in."],
+    invalid_occupancy: [409, "Table departure requires payment, and cleaning completion requires departure."],
+    disabled: [409, "New reservations are disabled."],
+    past: [422, "Reservation start must be in the future."],
     conflict: [409, "Reservation slot unavailable."],
     missing: [404, "Reservation not found."],
     occupied: [409, "Table is already occupied."],
     product_missing: [422, "Invalid product or variant."],
     session_missing: [404, "Table session not found."],
     same: [400, "Source and destination tables cannot be the same."],
-    reserved: [409, "Destination table is reserved."],
+    reserved: [409, "There is insufficient time before the next reservation hold."],
     day_closed: [
   409,
   "Day is closed. Billing resumes on the next business date.",
@@ -194,7 +201,7 @@ export class KotService {
         tableId: id,
         reserveDate: z.string().regex(/^\d{2}-\d{2}-\d{4}$/),
         reserveTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-        durationMinutes: z.number().int().min(15).max(1440),
+        durationMinutes: z.number().int().min(1).max(1440).optional(),
         reservationId: nullableId,
       })
       .safeParse(b);
@@ -218,8 +225,9 @@ export class KotService {
         noOfPersons: z.number().int().positive().max(1000),
         reserveDate: z.string().regex(/^\d{2}-\d{2}-\d{4}$/),
         reserveTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-        durationMinutes: z.number().int().min(15).max(1440),
+        durationMinutes: z.number().int().min(1).max(1440).optional(),
         remarks: str,
+        requestKey: z.string().trim().min(1).max(100).optional(),
       })
       .safeParse(b);
     if (!p.success) throw new ApiError(422, "Invalid reservation details.");
@@ -232,6 +240,7 @@ export class KotService {
       at: at(x.reserveDate, x.reserveTime),
       duration: x.durationMinutes,
       remarks: x.remarks,
+      ...(x.requestKey ? { requestKey: x.requestKey } : {}),
     } satisfies ReservationInput;
   }
   async availableReservationTables(a: Account, b: unknown) {
@@ -240,7 +249,7 @@ export class KotService {
       .object({
         reserveDate: z.string().regex(/^\d{2}-\d{2}-\d{4}$/),
         reserveTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-        durationMinutes: z.number().int().min(15).max(1440),
+        durationMinutes: z.number().int().min(1).max(1440).optional(),
         noOfPersons: z.number().int().positive().max(1000),
         reservationId: nullableId,
       })
@@ -267,7 +276,7 @@ export class KotService {
     )
       throw new ApiError(
         409,
-        "Only a booked reservation whose start time has passed can be marked no-show.",
+        "Only a booked reservation past its grace period with no recorded arrival can be marked no-show.",
       );
   }
   async createReservation(a: Account, b: unknown) {
@@ -378,18 +387,21 @@ export class KotService {
     const p = z
       .object({
         reservationId: id,
-        remarks: str,
-        items: z.array(item).max(100),
+        remarks: str.default(null),
+        items: z.array(item).max(100).default([]),
+        arrivalConfirmed: z.boolean().optional(),
       })
       .safeParse(b);
     if (!p.success) throw new ApiError(422, "Invalid check-in.");
-    result(
-      await this.s.startSession(a, {
+    const outcome = await this.s.startSession(a, {
         reservationId: BigInt(p.data.reservationId),
         remarks: p.data.remarks,
         items: this.orderItems(p.data.items),
-      }),
-    );
+        ...(p.data.arrivalConfirmed !== undefined ? { arrivalConfirmed: p.data.arrivalConfirmed } : {}),
+    });
+    if (typeof outcome !== "string") return outcome;
+    result(outcome);
+    return null;
   }
   async createSession(a: Account, b: unknown) {
     await this.auth(a, "add");
@@ -404,6 +416,7 @@ export class KotService {
         noOfPersons: z.number().int().positive().max(1000),
         remarks: str,
         items,
+        requestKey: z.string().trim().min(1).max(100).optional(),
       })
       .refine(
         (value) =>
@@ -411,8 +424,7 @@ export class KotService {
       )
       .safeParse(b);
     if (!p.success) throw new ApiError(422, "Invalid table session.");
-    result(
-      await this.s.startSession(a, {
+    const outcome = await this.s.startSession(a, {
         tableId: BigInt(p.data.tableId),
         ...(p.data.customerName && p.data.customerMobile
           ? {
@@ -423,8 +435,32 @@ export class KotService {
         persons: p.data.noOfPersons,
         remarks: p.data.remarks,
         items: this.orderItems(p.data.items),
-      }),
-    );
+        ...(p.data.requestKey ? { requestKey: p.data.requestKey } : {}),
+    });
+    if (typeof outcome !== "string") return outcome;
+    result(outcome);
+    return null;
+  }
+  async arrival(a: Account, b: unknown) {
+    await this.auth(a, "edit", "tablereservation");
+    const p = z.object({ reservationId: id }).safeParse(b);
+    if (!p.success) throw new ApiError(422, "Invalid reservation.");
+    if (!this.s.reservationArrival) throw new ApiError(501, "Arrival is unavailable.");
+    result(await this.s.reservationArrival(a, BigInt(p.data.reservationId)));
+  }
+  async extendHold(a: Account, b: unknown) {
+    await this.auth(a, "edit", "tablereservation");
+    const p = z.object({ reservationId: id, holdUntil: z.iso.datetime({ offset: true }) }).safeParse(b);
+    if (!p.success) throw new ApiError(422, "Invalid hold extension.");
+    if (!this.s.extendReservationHold) throw new ApiError(501, "Hold extension is unavailable.");
+    result(await this.s.extendReservationHold(a, BigInt(p.data.reservationId), new Date(p.data.holdUntil)));
+  }
+  async occupancy(a: Account, b: unknown, action: "departed" | "cleaned") {
+    await this.auth(a, "edit", "tablelayout");
+    const p = z.object({ tableSessionId: id }).safeParse(b);
+    if (!p.success) throw new ApiError(422, "Invalid table session.");
+    if (!this.s.updateOccupancy) throw new ApiError(501, "Table occupancy is unavailable.");
+    result(await this.s.updateOccupancy(a, BigInt(p.data.tableSessionId), action));
   }
   async shift(a: Account, b: unknown) {
     await this.auth(a, "edit");

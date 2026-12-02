@@ -1,3 +1,5 @@
+import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
+import { lockDining, occupiedSessions } from "./dining-lock.ts";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { businessCalendarDay, businessDayRange } from "../system/business-time.ts";
 import type { Account } from "../auth/contracts.ts";
@@ -164,7 +166,8 @@ export class PrismaKotStore implements KotStore {
     f: { floorId?: bigint; persons?: number; ac?: number; status?: number },
     l: number,
   ) {
-    let tables = await this.p.tables.findMany({
+    await this.releaseNoShows(c);
+    const tables = await this.p.tables.findMany({
       where: {
         client_id: c,
         status: 1,
@@ -183,11 +186,10 @@ export class PrismaKotStore implements KotStore {
           where: {
             client_id: c,
             table_id: { in: ids },
-            session_status: 1,
-            checkout_time: null,
+            ...occupiedSessions(),
           },
         }),
-        this.overlappingReservations(this.p, c, ids, now, 30),
+        this.pendingReservations(this.p, c, ids),
         this.p.floors.findMany({
           where: { client_id: c, id: { in: tables.map((x) => x.floor_id) } },
         }),
@@ -198,17 +200,20 @@ export class PrismaKotStore implements KotStore {
           },
         }),
       ]);
+    const walkInPolicy = await readDiningPolicy(this.p, c);
     const summary = { occupied: 0, reserved: 0, available: 0, maintenance: 0 },
       rows = tables.slice(0, l).map((t) => {
         const session = sessions.find((x) => x.table_id === t.id),
           reservation = reservations
-            .filter((x) => x.table_id === t.id)
+            .filter((x) => x.table_id === t.id && this.reservationIsPending(x, now))
             .sort((a, b) => +a.reservation_time - +b.reservation_time)[0];
-        let status = t.table_under_maintenance
+        const timing = reservation ? this.reservationTiming(reservation, now) : null;
+        const occupancy = session ? this.occupancyState(session, now) : null;
+        const status = t.table_under_maintenance
           ? 4
           : session
             ? 1
-            : reservation
+            : timing?.holdActive
               ? 2
               : 3;
         summary[
@@ -237,7 +242,11 @@ export class PrismaKotStore implements KotStore {
             status
           ],
           tableSessionId: session ? n(session.id) : null,
-          reservationId: reservation ? n(reservation.id) : null,
+          reservationId: timing?.holdActive ? timing.id : null,
+          nextReservation: timing,
+          occupancy,
+          reservationConflict: Boolean(occupancy && timing && (timing.holdActive || (occupancy.expectedAvailableAt && occupancy.expectedAvailableAt > timing.holdFrom))),
+          walkInAllowed: status === 3 && (!timing || addMinutes(now, walkInPolicy.diningMinutes + walkInPolicy.cleaningMinutes) <= timing.holdFrom),
         };
       });
     return {
@@ -246,30 +255,58 @@ export class PrismaKotStore implements KotStore {
       truncated: tables.length > l,
     };
   }
+  private reservationTiming(
+    row: Parameters<typeof reservationWindow>[0] & { id: bigint; arrived_at: Date | null; reservation_status: number },
+    now: Date,
+  ) {
+    const window = reservationWindow(row);
+    return {
+      id: n(row.id),
+      at: row.reservation_time,
+      arrivedAt: row.arrived_at,
+      holdFrom: window.holdFrom,
+      holdUntil: window.lateUntil,
+      holdActive: row.reservation_status === 1 && now >= window.holdFrom,
+      waiting: row.reservation_status === 1 && Boolean(row.arrived_at),
+      arrivalFrom: addMinutes(row.reservation_time, -window.policy.earlyArrivalMinutes),
+      checkInFrom: window.earlyFrom,
+      expectedAvailableAt: window.endsAt,
+    };
+  }
+
+  private occupancyState(
+    session: { checkin_time: Date | null; session_status: number; dining_policy: unknown; departed_at: Date | null },
+    now: Date,
+  ) {
+    const policy = bookingPolicy(session.dining_policy);
+    const expectedEnd = addMinutes(session.checkin_time ?? now, policy.diningMinutes);
+    const occupiedUntil = session.departed_at ?? (expectedEnd > now ? expectedEnd : now);
+    return {
+      state: session.departed_at ? "cleaning" : session.session_status === 2 ? "paid_occupied" : "dining",
+      departedAt: session.departed_at,
+      expectedAvailableAt: addMinutes(occupiedUntil, policy.cleaningMinutes),
+      overrun: !session.departed_at && now > expectedEnd,
+    };
+  }
+
   async table(c: bigint, id: bigint) {
     const t = await this.p.tables.findFirst({
       where: { id, client_id: c, status: 1, trash: 0 },
     });
     if (!t) return null;
-    const [s, r] = await Promise.all([
+    await this.releaseNoShows(c);
+    const now = new Date();
+    const [s, reservations] = await Promise.all([
       this.p.tableSessions.findFirst({
         where: {
           client_id: c,
           table_id: id,
-          session_status: 1,
-          checkout_time: null,
+          ...occupiedSessions(),
         },
       }),
-      this.p.tableReservations.findFirst({
-        where: {
-          client_id: c,
-          table_id: id,
-          reservation_status: 1,
-          reservation_time: { gte: new Date() },
-        },
-        orderBy: { reservation_time: "asc" },
-      }),
+      this.pendingReservations(this.p, c, [id]),
     ]);
+    const next = reservations.find(row => this.reservationIsPending(row, now));
     return {
       tableId: n(t.id),
       tableCode: t.table_code,
@@ -280,10 +317,12 @@ export class PrismaKotStore implements KotStore {
       session: s
         ? { id: n(s.id), customerId: s.customer_id ? n(s.customer_id) : null }
         : null,
-      nextReservation: r ? { id: n(r.id), at: r.reservation_time } : null,
+      nextReservation: next ? this.reservationTiming(next, now) : null,
+      occupancy: s ? this.occupancyState(s, now) : null,
     };
   }
   async tableReservations(c: bigint, id: bigint, d: Date, l: number) {
+    await this.releaseNoShows(c);
     if (
       !(await this.p.tables.findFirst({
         where: { id, client_id: c, status: 1, trash: 0 },
@@ -312,36 +351,51 @@ export class PrismaKotStore implements KotStore {
     });
     if (!table) return null;
     if (table.table_under_maintenance) return { available: false };
-    return this.slotAvailability(this.p, c, t, at, duration, exclude);
-  }
-
-  private async lockTable(db: Db, clientId: bigint, tableId: bigint) {
-    await db.$queryRaw`SELECT id FROM tables WHERE id = ${tableId} AND client_id = ${clientId} FOR UPDATE`;
+    const allocation = await this.allocationPolicy(this.p, c, exclude);
+    return this.slotAvailability(this.p, c, t, at, duration ?? allocation.duration, exclude, allocation.policy);
   }
 
   private async overlappingReservations(
-    db: Db, clientId: bigint, tableIds: bigint[], at: Date, duration: number, exclude?: bigint,
+    db: Db, clientId: bigint, tableIds: bigint[], at: Date, duration: number,
+    exclude?: bigint, policy?: DiningPolicy, holdUntil: Date | null = null,
   ) {
     if (!tableIds.length) return [];
-    const end = new Date(+at + duration * 60_000);
+    const requested = reservationWindow({
+      reservation_time: at, duration_minutes: duration, dining_policy: policy, hold_until: holdUntil,
+    });
+    const end = policy ? requested.endsAt : addMinutes(at, duration);
     const rows = await db.tableReservations.findMany({
       where: {
         client_id: clientId,
         table_id: { in: tableIds },
         reservation_status: { in: [1, 5] },
         ...(exclude ? { id: { not: exclude } } : {}),
-        reservation_time: { lt: end },
+        reservation_time: { lt: policy ? addMinutes(end, 1440) : end },
       },
       orderBy: { reservation_time: "asc" },
     });
-    const overlaps = rows.filter(row => +row.reservation_time + row.duration_minutes * 60_000 > +at);
+    const now = new Date();
+    const overlaps = rows.filter(row => {
+      const window = reservationWindow(row);
+      if (row.reservation_status === 1 && !row.arrived_at && window.policy.autoReleaseNoShow && now > window.lateUntil)
+        return false;
+      // Older bookings retain their original allocation interval.
+      return row.dining_policy && policy
+        ? windowsOverlap(requested.holdFrom, end, window.holdFrom, window.endsAt)
+        : windowsOverlap(at, addMinutes(at, duration), row.reservation_time, addMinutes(row.reservation_time, row.duration_minutes));
+    });
     const completed = await this.completedReservations(clientId, overlaps
-      .filter(row => row.reservation_status === 5).map(row => row.id));
+      .filter(row => row.reservation_status === 5).map(row => row.id), db);
     return overlaps.filter(row => !completed.has(row.id));
-
   }
 
-  async availableReservationTables(c: bigint, at: Date, duration: number, persons: number, exclude?: bigint) {
+  private async allocationPolicy(db: Db, c: bigint, exclude?: bigint) {
+    const booking = exclude ? await db.tableReservations.findFirst({ where: { id: exclude, client_id: c } }) : null;
+    const policy = booking ? bookingPolicy(booking.dining_policy) : await readDiningPolicy(db, c);
+    return { policy, duration: booking?.duration_minutes ?? policy.diningMinutes };
+  }
+
+  async availableReservationTables(c: bigint, at: Date, duration: number | undefined, persons: number, exclude?: bigint) {
     const tables = await this.p.tables.findMany({
       where: { client_id: c, status: 1, trash: 0, table_under_maintenance: 0, capacity: { gte: persons } },
       orderBy: [{ capacity: "asc" }, { id: "asc" }],
@@ -352,16 +406,22 @@ export class PrismaKotStore implements KotStore {
     ]);
     const namesByFloor = new Map(floors.map(floor => [floor.id, floor.floor_name]));
     const namesByType = new Map(types.map(type => [type.id, type.table_type]));
-    const conflicts = await this.overlappingReservations(this.p, c, tables.map(table => table.id), at, duration, exclude);
-    const blocked = new Set(conflicts.map(row => row.table_id));
+    const allocation = await this.allocationPolicy(this.p, c, exclude);
+    const tableIds = tables.map(table => table.id);
+    const [conflicts, occupied] = await Promise.all([
+      this.overlappingReservations(this.p, c, tableIds, at, duration ?? allocation.duration, exclude, allocation.policy),
+      this.occupancyConflicts(this.p, c, tableIds, at, allocation.policy),
+    ]);
+    const blocked = new Set([...conflicts, ...occupied].map(row => row.table_id));
     return tables.filter(table => namesByFloor.has(table.floor_id) && !blocked.has(table.id)).map(table => ({
       id: n(table.id), name: table.table_name, code: table.table_code, seats: table.capacity,
       floorName: namesByFloor.get(table.floor_id), tableType: namesByType.get(table.table_type_id) ?? null,
     }));
   }
 
-  private async slotAvailability(db: Db, c: bigint, t: bigint, at: Date, duration: number, exclude?: bigint) {
-    const [conflict] = await this.overlappingReservations(db, c, [t], at, duration, exclude);
+  private async slotAvailability(db: Db, c: bigint, t: bigint, at: Date, duration: number, exclude?: bigint, policy?: DiningPolicy, holdUntil?: Date | null) {
+    const [conflict] = await this.overlappingReservations(db, c, [t], at, duration, exclude, policy, holdUntil);
+    const occupied = policy && !conflict ? await this.occupancyConflicts(db, c, [t], at, policy) : [];
     return conflict
       ? {
           available: false,
@@ -373,7 +433,20 @@ export class PrismaKotStore implements KotStore {
             ),
           },
         }
-      : { available: true };
+      : { available: !occupied.length };
+  }
+
+  private async occupancyConflicts(db: Db, c: bigint, tables: bigint[], at: Date, policy: DiningPolicy) {
+    if (!tables.length) return [];
+    const now = new Date();
+    const hold = addMinutes(at, -policy.holdMinutes);
+    const occupied = await db.tableSessions.findMany({
+      where: { client_id: c, table_id: { in: tables }, ...occupiedSessions() },
+    });
+    return occupied.filter(session => {
+      const availableAt = this.occupancyState(session, now).expectedAvailableAt;
+      return hold <= now || hold < availableAt;
+    });
   }
   async customer(
     db: Db,
@@ -404,14 +477,20 @@ export class PrismaKotStore implements KotStore {
   async createReservation(a: Account, i: ReservationInput) {
     return this.p.$transaction(async (tx) => {
       const clientId = a.client.id;
-      await this.lockTable(tx, clientId, i.tableId);
+      await lockDining(tx, clientId);
+      if (i.requestKey && await tx.tableReservations.findFirst({ where: { client_id: clientId, request_key: i.requestKey } }))
+        return "created";
       const t = await tx.tables.findFirst({
         where: { id: i.tableId, client_id: clientId, status: 1, trash: 0 },
       });
       if (!t) return "table_missing";
       if (t.capacity < i.persons) return "capacity";
       if (t.table_under_maintenance) return "maintenance";
-      if (!(await this.slotAvailability(tx, clientId, i.tableId, i.at, i.duration)).available)
+      const policy = await readDiningPolicy(tx, clientId);
+      const duration = i.duration ?? policy.diningMinutes;
+      if (!policy.enabled) return "disabled";
+      if (i.at <= new Date()) return "past";
+      if (!(await this.slotAvailability(tx, clientId, i.tableId, i.at, duration, undefined, policy)).available)
         return "conflict";
       const c = await this.customer(
         tx,
@@ -427,7 +506,9 @@ export class PrismaKotStore implements KotStore {
           customer_id: c.id,
           no_of_persons: i.persons,
           reservation_time: i.at,
-          duration_minutes: i.duration,
+          duration_minutes: duration,
+          dining_policy: policy,
+          request_key: i.requestKey ?? null,
           remarks: i.remarks,
           reservation_status: 1,
           created_by: a.user.id,
@@ -479,13 +560,14 @@ export class PrismaKotStore implements KotStore {
         noOfPersons: x.no_of_persons,
         reservationTime: x.reservation_time,
         durationMinutes: x.duration_minutes,
+        ...this.reservationTiming(x, new Date()),
         remarks: x.remarks,
         status: x.reservation_status === 5 && completed.has(x.id) ? 3 : x.reservation_status,
       }));
   }
-  private async completedReservations(clientId: bigint, reservations?: bigint[]) {
+  private async completedReservations(clientId: bigint, reservations?: bigint[], db: Db = this.p) {
     if (reservations?.length === 0) return new Set<bigint>();
-    const sessions = await this.p.tableSessions.findMany({
+    const sessions = await db.tableSessions.findMany({
       where: {
         client_id: clientId,
         checkout_time: { not: null },
@@ -501,6 +583,7 @@ export class PrismaKotStore implements KotStore {
     f: { search?: string; date?: Date; status?: number; afterId?: bigint },
     l: number,
   ) {
+    await this.releaseNoShows(c);
     const completed = f.status === 3 || f.status === 5 ? [...await this.completedReservations(c)] : [];
     const statusFilter = f.status === 3 ? { in: [3, 5] } : f.status ?? { in: [1, 2, 3, 4, 5] };
     const rows = await this.reservationRows(c, {
@@ -521,6 +604,7 @@ export class PrismaKotStore implements KotStore {
     return { rows: rows.slice(0, l), truncated: rows.length > l };
   }
   async reservation(c: bigint, id: bigint) {
+    await this.releaseNoShows(c);
     return (await this.reservationRows(c, { id }, 1))[0] ?? null;
   }
   async updateReservation(
@@ -530,7 +614,7 @@ export class PrismaKotStore implements KotStore {
   ) {
     return this.p.$transaction(async (tx) => {
       const clientId = a.client.id;
-      await this.lockTable(tx, clientId, i.tableId);
+      await lockDining(tx, clientId);
       const where = { id, client_id: clientId, reservation_status: 1 };
       const r = await tx.tableReservations.findFirst({ where });
       if (!r) return "missing";
@@ -540,14 +624,20 @@ export class PrismaKotStore implements KotStore {
       if (!t) return "table_missing";
       if (t.capacity < i.persons) return "capacity";
       if (t.table_under_maintenance) return "maintenance";
-      if (!(await this.slotAvailability(tx, clientId, i.tableId, i.at, r.duration_minutes, id)).available)
-        return "conflict";
+      const rescheduled = +r.reservation_time !== +i.at;
+      if (rescheduled && i.at <= new Date()) return "past";
+      if (rescheduled || r.table_id !== i.tableId) {
+        const slot = await this.slotAvailability(tx, clientId, i.tableId, i.at, r.duration_minutes, id,
+          bookingPolicy(r.dining_policy), rescheduled ? null : r.hold_until);
+        if (!slot.available) return "conflict";
+      }
       const result = await tx.tableReservations.updateMany({
         where: { ...where, table_id: r.table_id, reservation_time: r.reservation_time },
         data: {
           table_id: i.tableId,
           no_of_persons: i.persons,
           reservation_time: i.at,
+          ...(rescheduled ? { arrived_at: null, hold_until: null } : {}),
           remarks: i.remarks,
           updated_by: a.user.id,
           updated_at: new Date(),
@@ -558,30 +648,35 @@ export class PrismaKotStore implements KotStore {
   }
 
   async markReservationNoShow(a: Account, id: bigint) {
-    const result = await this.p.tableReservations.updateMany({
-      where: {
-        id, client_id: a.client.id, reservation_status: 1,
-        reservation_time: { lte: new Date() },
-      },
-      data: { reservation_status: 2, updated_by: a.user.id, updated_at: new Date() },
-    });
-    return result.count === 1;
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const where = { id, client_id: a.client.id };
+      const row = await tx.tableReservations.findFirst({ where });
+      if (row?.reservation_status === 2) return true;
+      const now = new Date();
+      if (!row || row.reservation_status !== 1 || row.arrived_at || now <= reservationWindow(row).lateUntil)
+        return false;
+      await tx.tableReservations.update({
+        where: { id }, data: { reservation_status: 2, updated_by: a.user.id, updated_at: now },
+      });
+      return true;
+    }, { isolationLevel: "ReadCommitted" });
   }
+
   async cancelReservation(a: Account, id: bigint, remarks: string | null) {
-    return (
-      (
-        await this.p.tableReservations.updateMany({
-          where: { id, client_id: a.client.id, reservation_status: 1 },
-          data: {
-            reservation_status: 4,
-            remarks,
-            updated_by: a.user.id,
-            updated_at: new Date(),
-          },
-        })
-      ).count === 1
-    );
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const row = await tx.tableReservations.findFirst({ where: { id, client_id: a.client.id } });
+      if (row?.reservation_status === 4) return true;
+      if (row?.reservation_status !== 1) return false;
+      await tx.tableReservations.update({
+        where: { id },
+        data: { reservation_status: 4, remarks, updated_by: a.user.id, updated_at: new Date() },
+      });
+      return true;
+    }, { isolationLevel: "ReadCommitted" });
   }
+
   async validItems(db: Db, c: bigint, items: KotItem[]) {
     const ps = [...new Set(items.map((x) => x.productId))],
       vs = [...new Set(items.map((x) => x.variantId))],
@@ -603,11 +698,89 @@ export class PrismaKotStore implements KotStore {
       )
     );
   }
+  private async pendingReservations(db: Db, clientId: bigint, tableIds?: bigint[]) {
+    return db.tableReservations.findMany({
+      where: { client_id: clientId, reservation_status: 1, ...(tableIds ? { table_id: { in: tableIds } } : {}) },
+      orderBy: [{ reservation_time: "asc" }, { id: "asc" }],
+    });
+  }
+
+  private noShowDue(row: Awaited<ReturnType<PrismaKotStore["pendingReservations"]>>[number], now: Date) {
+    const window = reservationWindow(row);
+    return window.policy.autoReleaseNoShow && !row.arrived_at && now > window.lateUntil;
+  }
+
+  private reservationIsPending(row: Awaited<ReturnType<PrismaKotStore["pendingReservations"]>>[number], now: Date) {
+    if (this.noShowDue(row, now)) return false;
+    // Historic bookings without a snapshot keep the original time-limited hold.
+    return Boolean(row.dining_policy || row.arrived_at || row.hold_until || now < addMinutes(row.reservation_time, row.duration_minutes));
+  }
+
+  private async releaseNoShows(clientId: bigint) {
+    const now = new Date();
+    const candidates = { client_id: clientId, reservation_status: 1, arrived_at: null, reservation_time: { lt: now } };
+    const rows = await this.p.tableReservations.findMany({ where: candidates });
+    if (!rows.some(row => this.noShowDue(row, now))) return;
+    await this.p.$transaction(async tx => {
+      await lockDining(tx, clientId);
+      const rows = await tx.tableReservations.findMany({ where: candidates });
+      const ids = rows.filter(row => this.noShowDue(row, now)).map(row => row.id);
+      if (ids.length) await tx.tableReservations.updateMany({
+        where: { client_id: clientId, id: { in: ids }, reservation_status: 1 },
+        data: { reservation_status: 2, updated_at: now },
+      });
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  private async seatingConflict(db: Db, clientId: bigint, tableId: bigint, now: Date, end: Date, ignore?: bigint) {
+    return (await this.pendingReservations(db, clientId, [tableId])).some(row => {
+      if (row.id === ignore || !this.reservationIsPending(row, now)) return false;
+      const window = reservationWindow(row);
+      // A prior unresolved hold remains actionable until staff resolves it.
+      return window.holdFrom < end;
+    });
+  }
+
+  async reservationArrival(a: Account, id: bigint) {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const row = await tx.tableReservations.findFirst({ where: { id, client_id: a.client.id } });
+      if (!row) return "missing";
+      if (row.reservation_status !== 1) return "conflict";
+      if (row.arrived_at) return "updated";
+      const now = new Date();
+      const window = reservationWindow(row);
+      if (now < addMinutes(row.reservation_time, -window.policy.earlyArrivalMinutes)) return "early";
+      if (now > window.lateUntil) return "late";
+      await tx.tableReservations.update({ where: { id }, data: { arrived_at: now, updated_by: a.user.id, updated_at: now } });
+      return "updated";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async extendReservationHold(a: Account, id: bigint, until: Date) {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const row = await tx.tableReservations.findFirst({ where: { id, client_id: a.client.id } });
+      if (!row) return "missing";
+      const now = new Date();
+      if (row.reservation_status !== 1 || this.noShowDue(row, now)) return "conflict";
+      if (row.hold_until && +row.hold_until === +until) return "updated";
+      const window = reservationWindow(row);
+      if (until <= now || until <= window.lateUntil || until > addMinutes(row.reservation_time, 1440)) return "conflict";
+      if (!(await this.slotAvailability(tx, a.client.id, row.table_id, row.reservation_time, row.duration_minutes, id, window.policy, until)).available)
+        return "conflict";
+      await tx.tableReservations.update({ where: { id }, data: { hold_until: until, updated_by: a.user.id, updated_at: now } });
+      return "updated";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
   async startSession(
     a: Account,
     i: {
       reservationId?: bigint;
       tableId?: bigint;
+      requestKey?: string;
+      arrivalConfirmed?: boolean;
       customerName?: string;
       customerMobile?: string;
       persons?: number;
@@ -615,65 +788,77 @@ export class PrismaKotStore implements KotStore {
       items: KotItem[];
     },
   ) {
-    // No new orders once today's business day is closed (same rule as retail billing).
-    if (await this.p.dayCloseDetails.findFirst({ where: { client_id: a.client.id, day_close_date: businessDayRange(new Date()) }, select: { id: true } })) return "day_closed" as const;
+    // Replays are still readable after day close. Only new sessions obey the day-close guard.
+    const closed = await this.p.dayCloseDetails.findFirst({ where: { client_id: a.client.id, day_close_date: businessDayRange(new Date()) }, select: { id: true } });
+    if (closed) return "day_closed" as const;
     return this.p.$transaction(
       async (tx) => {
+        const clientId = a.client.id;
+        await lockDining(tx, clientId);
         const reservation = i.reservationId
-          ? await tx.tableReservations.findFirst({
-              where: {
-                id: i.reservationId,
-                client_id: a.client.id,
-                reservation_status: 1,
-              },
-            })
+          ? await tx.tableReservations.findFirst({ where: { id: i.reservationId, client_id: clientId } })
           : null;
         if (i.reservationId && !reservation) return "missing";
         const tableId = reservation?.table_id ?? i.tableId!;
+        const previous = i.reservationId || i.requestKey
+          ? await tx.tableSessions.findFirst({
+              where: { client_id: clientId, ...(i.reservationId ? { reservation_id: i.reservationId } : { request_key: i.requestKey }) },
+              orderBy: { id: "asc" },
+            })
+          : null;
+        if (previous) {
+          if (!i.reservationId && previous.table_id !== tableId) return "conflict";
+          return this.sessionStartResult(previous, reservation);
+        }
+        if (await tx.dayCloseDetails.findFirst({ where: { client_id: clientId, day_close_date: businessDayRange(new Date()) }, select: { id: true } })) return "day_closed";
+        if (reservation && reservation.reservation_status !== 1) return "conflict";
         const t = await tx.tables.findFirst({
-          where: { id: tableId, client_id: a.client.id, status: 1, trash: 0 },
+          where: { id: tableId, client_id: clientId, status: 1, trash: 0 },
         });
         if (!t) return "table_missing";
         if (t.table_under_maintenance) return "maintenance";
-        if ((reservation?.no_of_persons ?? i.persons ?? 0) > t.capacity)
-          return "capacity";
-        if (
-          await tx.tableSessions.findFirst({
-            where: {
-              client_id: a.client.id,
-              table_id: tableId,
-              session_status: 1,
-              checkout_time: null,
-            },
-          })
-        )
-          return "occupied";
-        if (!(await this.validItems(tx, a.client.id, i.items)))
-          return "product_missing";
+        const persons = reservation?.no_of_persons ?? i.persons ?? null;
+        if (persons && persons > t.capacity) return "capacity";
+        const now = new Date();
+        const policy = reservation ? bookingPolicy(reservation.dining_policy) : await readDiningPolicy(tx, clientId);
+        const duration = reservation?.duration_minutes ?? policy.diningMinutes;
         if (reservation) {
-          const claim = await tx.tableReservations.updateMany({
-            where: { id: reservation.id, client_id: a.client.id, table_id: tableId, reservation_status: 1 },
-            data: { reservation_status: 5, updated_by: a.user.id, updated_at: new Date() },
+          const window = reservationWindow(reservation);
+          if (now < window.earlyFrom) return "early";
+          if (now > window.lateUntil && !reservation.arrived_at) return "late";
+          if (!reservation.arrived_at && i.arrivalConfirmed === false) return "arrival_required";
+        }
+        if (await tx.tableSessions.findFirst({
+          where: { client_id: clientId, table_id: tableId, ...occupiedSessions() },
+        })) return "occupied";
+        if (await this.seatingConflict(tx, clientId, tableId, now, addMinutes(now, duration + policy.cleaningMinutes), reservation?.id))
+          return "reserved";
+        if (i.items.length && !(await this.validItems(tx, clientId, i.items))) return "product_missing";
+        if (reservation) {
+          await tx.tableReservations.update({
+            where: { id: reservation.id },
+            data: { reservation_status: 5, arrived_at: reservation.arrived_at ?? now, updated_by: a.user.id, updated_at: now },
           });
-          if (claim.count !== 1) return "missing";
         }
         const customer = reservation
             ? reservation.customer_id && await tx.customers.findFirst({
-                where: { id: reservation.customer_id, client_id: a.client.id },
+                where: { id: reservation.customer_id, client_id: clientId },
               })
             : i.customerName && i.customerMobile
-              ? await this.customer(tx, a.client.id, i.customerName, i.customerMobile, a.user.id)
+              ? await this.customer(tx, clientId, i.customerName, i.customerMobile, a.user.id)
               : null,
-          now = new Date(),
           session = await tx.tableSessions.create({
             data: {
-              client_id: a.client.id,
+              client_id: clientId,
               table_id: tableId,
               waiter_id: a.user.id,
               customer_id: customer ? customer.id : null,
               reservation_id: reservation?.id ?? null,
               session_status: 1,
               checkin_time: now,
+              dining_policy: { ...policy, diningMinutes: duration },
+              guest_count: persons,
+              request_key: reservation ? null : i.requestKey ?? null,
               created_by: a.user.id,
               updated_by: a.user.id,
               created_at: now,
@@ -730,72 +915,88 @@ export class PrismaKotStore implements KotStore {
             });
           }
         }
-        return "created";
+        return this.sessionStartResult(session, reservation);
       },
-      { isolationLevel: "Serializable" },
+      { isolationLevel: "ReadCommitted" },
     );
   }
-  async shift(a: Account, sid: bigint, to: bigint) {
-    const s = await this.p.tableSessions.findFirst({
-      where: {
-        id: sid,
-        client_id: a.client.id,
-        session_status: 1,
-        checkout_time: null,
-      },
-    });
-    if (!s) return "session_missing";
-    const t = await this.p.tables.findFirst({
-      where: { id: to, client_id: a.client.id, status: 1, trash: 0 },
-    });
-    if (!t) return "table_missing";
-    if (s.table_id === to) return "same";
-    if (t.table_under_maintenance) return "maintenance";
-    if (
-      await this.p.tableSessions.findFirst({
-        where: {
-          client_id: a.client.id,
-          table_id: to,
-          session_status: 1,
-          checkout_time: null,
+  async updateOccupancy(a: Account, id: bigint, action: "departed" | "cleaned") {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const session = await tx.tableSessions.findFirst({ where: { id, client_id: a.client.id } });
+      if (!session) return "session_missing";
+      if (session.session_status !== 2 || !session.checkout_time || !session.dining_policy)
+        return "invalid_occupancy";
+      if (action === "departed" ? session.departed_at : session.cleaned_at) return "updated";
+      if (action === "cleaned" && !session.departed_at) return "invalid_occupancy";
+      const now = new Date();
+      await tx.tableSessions.update({
+        where: { id },
+        data: {
+          ...(action === "departed" ? { departed_at: now } : { cleaned_at: now }),
+          updated_at: now,
+          updated_by: a.user.id,
         },
-      })
-    )
-      return "occupied";
-    const near = await this.p.tableReservations.findFirst({
-      where: {
-        client_id: a.client.id,
-        table_id: to,
-        reservation_status: 1,
-        reservation_time: {
-          gte: new Date(),
-          lte: new Date(Date.now() + 30 * 60000),
-        },
-      },
-    });
-    if (near) return "reserved";
-    await this.p.$transaction([
-      this.p.tableSessions.updateMany({
-        where: { id: sid, client_id: a.client.id },
-        data: { table_id: to, updated_by: a.user.id, updated_at: new Date() },
-      }),
-      this.p.kotMast.updateMany({
-        where: {
-          client_id: a.client.id,
-          table_session_id: sid,
-          kot_status: { not: 5 },
-        },
-        data: { table_id: to, updated_by: a.user.id, updated_at: new Date() },
-      }),
-    ]);
-    return "shifted";
+      });
+      return "updated";
+    }, { isolationLevel: "ReadCommitted" });
   }
+
+  private sessionStartResult(
+    session: { id: bigint; table_id: bigint; customer_id: bigint | null; guest_count: number | null; session_status: number },
+    reservation: { id: bigint; no_of_persons: number; reservation_time: Date; duration_minutes: number } | null,
+  ) {
+    return {
+      tableSessionId: n(session.id),
+      tableId: n(session.table_id),
+      customerId: session.customer_id ? n(session.customer_id) : null,
+      noOfPersons: session.guest_count ?? reservation?.no_of_persons ?? null,
+      sessionStatus: session.session_status,
+      reservationId: reservation ? n(reservation.id) : null,
+      reservationTime: reservation?.reservation_time ?? null,
+      durationMinutes: reservation?.duration_minutes ?? null,
+    };
+  }
+
+  async shift(a: Account, sid: bigint, to: bigint) {
+    return this.p.$transaction(async tx => {
+      const clientId = a.client.id;
+      await lockDining(tx, clientId);
+      const session = await tx.tableSessions.findFirst({
+        where: { id: sid, client_id: clientId, session_status: 1, checkout_time: null },
+      });
+      if (!session) return "session_missing";
+      if (session.table_id === to) return "same";
+      const table = await tx.tables.findFirst({ where: { id: to, client_id: clientId, status: 1, trash: 0 } });
+      if (!table) return "table_missing";
+      if (table.table_under_maintenance) return "maintenance";
+      if (session.guest_count && session.guest_count > table.capacity) return "capacity";
+      if (await tx.tableSessions.findFirst({ where: { client_id: clientId, table_id: to, ...occupiedSessions() } }))
+        return "occupied";
+      const now = new Date();
+      const policy = bookingPolicy(session.dining_policy);
+      const expectedEnd = addMinutes(session.checkin_time ?? now, policy.diningMinutes);
+      const end = addMinutes(expectedEnd > now ? expectedEnd : now, policy.cleaningMinutes);
+      if (await this.seatingConflict(tx, clientId, to, now, end, session.reservation_id ?? undefined)) return "reserved";
+      await tx.tableSessions.update({ where: { id: sid }, data: { table_id: to, updated_by: a.user.id, updated_at: now } });
+      await tx.kotMast.updateMany({
+        where: { client_id: clientId, table_session_id: sid, kot_status: { not: 5 } },
+        data: { table_id: to, updated_by: a.user.id, updated_at: now },
+      });
+      if (session.reservation_id) await tx.tableReservations.updateMany({
+        where: { id: session.reservation_id, client_id: clientId, reservation_status: 5 },
+        data: { table_id: to, updated_by: a.user.id, updated_at: now },
+      });
+      return "shifted";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
   async sessionData(c: bigint, sid: bigint, status?: number) {
     const s = await this.p.tableSessions.findFirst({
       where: { id: sid, client_id: c, session_status: 1, checkout_time: null },
     });
     if (!s) return null;
-    const [kots, table, customer, waiter] = await Promise.all([
+    const [kots, table, customer, waiter, reservation] = await Promise.all([
         this.p.kotMast.findMany({
           where: {
             client_id: c,
@@ -815,6 +1016,10 @@ export class PrismaKotStore implements KotStore {
               where: { id: s.waiter_id, client_id: c },
             })
           : null,
+        s.reservation_id ? this.p.tableReservations.findFirst({
+          where: { id: s.reservation_id, client_id: c },
+          select: { id: true, no_of_persons: true, reservation_time: true },
+        }) : null,
       ]),
       items = await this.p.kotTran.findMany({
         where: { client_id: c, kot_id: { in: kots.map((x) => x.id) } },
@@ -833,6 +1038,9 @@ export class PrismaKotStore implements KotStore {
       customerId: s.customer_id == null ? null : n(s.customer_id),
       customerName: customer?.customer_name ?? null,
       customerMobile: customer?.mobile ?? null,
+      noOfPersons: s.guest_count ?? reservation?.no_of_persons ?? null,
+      reservationId: reservation ? n(reservation.id) : null,
+      reservationTime: reservation?.reservation_time ?? null,
       waiterName: waiter?.name ?? null,
       kots: kots.map((k) => ({
         kotId: n(k.id),
