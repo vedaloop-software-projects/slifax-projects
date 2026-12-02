@@ -1972,6 +1972,8 @@ CREATE TABLE `kot_temp_tran` (
     `created_at` TIMESTAMP(0) NULL,
     `updated_at` TIMESTAMP(0) NULL,
 
+    `discount_components` JSON NULL,
+
     INDEX `kot_temp_tran_client_id_user_id_index`(`client_id`, `user_id`),
     INDEX `kot_temp_tran_table_session_id_index`(`table_session_id`),
     INDEX `kot_temp_tran_customer_id_index`(`customer_id`),

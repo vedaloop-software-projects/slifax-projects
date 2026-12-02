@@ -1,4 +1,7 @@
 {
+  "kot_temp_tran": [
+    { "name": "discount_components", "type": "Json", "native": "Json", "nullable": true }
+  ],
   "floors": [
     { "name": "floor_type", "type": "String", "native": "VarChar(16)", "attributes": ["@default(\"indoor\")"] },
     { "name": "is_ac", "type": "Int", "native": "TinyInt", "attributes": ["@default(0)"] }

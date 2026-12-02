@@ -234,19 +234,51 @@ test('checkout saves both KOT rounds as one paid bill and closes the table', asy
 });
 
 test('bill discount allocates exact cents and recalculates GST on the discounted amount', async () => {
-  const changes: Array<{ discount_amount: number; gst_amount: number }> = [];
+  const changes: Array<{ id: bigint; discount_amount: number; gst_amount: number }> = [];
+  const rows = [1n, 2n, 3n].map(id => ({ id, product_id: id, amount: 10, gst_percentage: 5 }));
+  rows.push({ id: 4n, product_id: 4n, amount: 10, gst_percentage: 5 });
+  const persisted = new Map<bigint, Record<string, unknown>>();
   const database = {
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     kotTempTran: {
-      findMany: async () => [1n, 2n, 3n].map(id => ({ id, amount: 10, gst_percentage: 5 })),
-      update: async ({ data }: { data: typeof changes[number] }) => { changes.push(data); },
+      findMany: async ({ where }: { where: { table_session_id?: bigint } }) => {
+        if (where.table_session_id !== undefined) assert.equal(where.table_session_id, 9n);
+        return rows.map(row => ({ ...row, ...persisted.get(row.id) }));
+      },
+      update: async ({ where, data }: { where: { id: bigint }; data: Omit<typeof changes[number], 'id'> }) => {
+        changes.push({ id: where.id, ...data });
+        persisted.set(where.id, data);
+      },
     },
+    productControls: { findMany: async () => [1n, 2n, 3n].map(product_id => ({ product_id })) },
+    clientUsers: { findFirst: async () => ({ max_discount_percentage: 20, is_admin: 0 }) },
     billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
   };
   const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
   assert.deepEqual(await store.execute('applyBillDiscount', account, { discountAmount: 1 }), { discount: 1 });
   assert.deepEqual(changes.map(row => row.discount_amount), [0.33, 0.34, 0.33]);
   assert.equal(changes[1]?.gst_amount, 0.48);
+  changes.length = 0;
+  persisted.clear();
+  const service = new KotAdvancedService(store, new Auth());
+  await assert.rejects(service.execute('applyKotItemDiscount', account, { tableSessionId: 9, discountPercentage: 10 }), /Invalid KOT request/);
+  assert.equal(changes.length, 0);
+  for (const operation of ['applyBillDiscount', 'applyKotItemDiscount'] as const) {
+    assert.deepEqual(await service.execute(operation, account, { lineId: 2, tableSessionId: 9, discountPercentage: 10 }), { discount: 1 });
+    assert.deepEqual(changes.map(row => [row.id, row.discount_amount, row.gst_amount]), [[2n, 1, 0.45]]);
+    changes.length = 0;
+  }
+  await assert.rejects(store.execute('applyBillDiscount', account, { lineId: 4, tableSessionId: 9, discountAmount: 1 }), /not applicable for this item/);
+  await assert.rejects(store.execute('applyBillDiscount', account, { lineId: 2, tableSessionId: 9, discountAmount: 3 }), /maximum allowed user discount/);
+  await service.execute('applyBillDiscount', account, { tableSessionId: 9, discountPercentage: 10 });
+  assert.deepEqual(changes.map(row => [row.id, row.discount_amount, row.gst_amount]), [[1n, 1, 0.45], [2n, 1.9, 0.41], [3n, 1, 0.45]]);
+  changes.length = 0;
+  assert.deepEqual(await store.execute('applyBillDiscount', account, { lineId: 2, tableSessionId: 9, discountPercentage: 0 }), { discount: 0 });
+  assert.equal(persisted.get(2n)?.discount_amount, 1);
+  await service.execute('applyKotItemDiscount', account, { lineId: 2, tableSessionId: 9, discountPercentage: 10 });
+  assert.equal(persisted.get(2n)?.discount_amount, 1.9);
+  await service.execute('applyBillDiscount', account, { tableSessionId: 9, discountPercentage: 0 });
+  assert.deepEqual([...persisted.values()].map(row => row.discount_amount), [1, 0, 0, 0]);
 });
 
 test('KDS item updates persist ticket status for table history', async () => {
@@ -309,7 +341,7 @@ test('a second KOT uses the same business date for lookup and save', async () =>
   assert.deepEqual(result, { id: 9n, kotNumber: '2' });
   assert.equal(savedItem?.kot_id, 9n);
 });
-const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
+const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},applyKotItemDiscount:{lineId:2,tableSessionId:null,discountPercentage:10},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
 test('advanced KOT operations validate and enforce server permissions',async()=>{const store=new Store(),service=new KotAdvancedService(store,new Auth());for(const operation of advancedKotOperations)assert.deepEqual(await service.execute(operation,account,valid[operation]),{operation});assert.deepEqual(store.calls,advancedKotOperations)});
 test('advanced KOT rejects invalid inputs and missing grants',async()=>{const auth=new Auth(),service=new KotAdvancedService(new Store(),auth);await assert.rejects(()=>service.execute('addMoreItems',account,{tableSessionId:1,items:[]}),(e:ApiError)=>e.status===422);auth.permissions[0]!.edit=0;await assert.rejects(()=>service.execute('cancelKotItem',account,ids),(e:ApiError)=>e.status===403)});
 test('direct takeaway uses canonical takeaway price and tenant tax settings',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async(_x:unknown)=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:10,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.price,420);assert.equal(created?.amount,840);assert.equal(created?.gst_amount,42)});

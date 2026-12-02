@@ -84,10 +84,22 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
     additionalCharges: amount.optional(),
     complimentary: complimentary.optional(),
   }),
-  applyBillDiscount: object({
+  applyBillDiscount: strictObject({
+    lineId: id.optional(),
+    tableSessionId: id.nullable().optional(),
     discountPercentage: amount.max(100).optional(),
     discountAmount: amount.optional(),
     couponId: id.nullable().optional(),
+  }).refine(
+    (v) =>
+      (v.discountPercentage === undefined) !== (v.discountAmount === undefined),
+    "Choose one discount type.",
+  ),
+  applyKotItemDiscount: strictObject({
+    lineId: id,
+    tableSessionId: id.nullable(),
+    discountPercentage: amount.max(100).optional(),
+    discountAmount: amount.optional(),
   }).refine(
     (v) =>
       (v.discountPercentage === undefined) !== (v.discountAmount === undefined),
@@ -162,6 +174,7 @@ const edits = new Set<AdvancedKotOperation>([
   "cancelKotItem",
   "KotClearTempBill",
   "applyBillDiscount",
+  "applyKotItemDiscount",
   "kotDayClose",
   "kotOveringBill",
 ]);

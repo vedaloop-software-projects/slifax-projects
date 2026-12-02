@@ -1866,6 +1866,7 @@ model KotTempTran {
   coupon_id BigInt?  @db.UnsignedBigInt
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  discount_components Json?  @db.Json
   @@index([client_id, user_id], map: "kot_temp_tran_client_id_user_id_index")
   @@index([table_session_id], map: "kot_temp_tran_table_session_id_index")
   @@index([customer_id], map: "kot_temp_tran_customer_id_index")
