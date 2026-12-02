@@ -1648,11 +1648,6 @@ model KitTranSales {
 }
 
 model TableSessions {
-  dining_policy Json?
-  guest_count Int?
-  departed_at DateTime? @db.DateTime(0)
-  cleaned_at DateTime? @db.DateTime(0)
-  request_key String? @db.VarChar(100)
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   table_id BigInt  @db.UnsignedBigInt
@@ -1668,6 +1663,11 @@ model TableSessions {
   updated_by BigInt?  @db.UnsignedBigInt
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  dining_policy Json?
+  guest_count Int?
+  departed_at DateTime?  @db.DateTime(0)
+  cleaned_at DateTime?  @db.DateTime(0)
+  request_key String?  @db.VarChar(100)
   rel_client_id Users @relation("table_sessions_client_id_foreign", fields: [client_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "table_sessions_client_id_foreign")
   rel_table_id Tables @relation("table_sessions_table_id_foreign", fields: [table_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "table_sessions_table_id_foreign")
   rel_waiter_id ClientUsers? @relation("table_sessions_waiter_id_foreign", fields: [waiter_id], references: [id], onDelete: SetNull, onUpdate: Restrict, map: "table_sessions_waiter_id_foreign")
@@ -1812,10 +1812,6 @@ model KotBillTran {
 }
 
 model TableReservations {
-  request_key String? @db.VarChar(100)
-  dining_policy Json?
-  arrived_at DateTime? @db.DateTime(0)
-  hold_until DateTime? @db.DateTime(0)
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   table_id BigInt  @db.UnsignedBigInt
@@ -1830,6 +1826,10 @@ model TableReservations {
   updated_by BigInt?  @db.UnsignedBigInt
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  request_key String?  @db.VarChar(100)
+  dining_policy Json?
+  arrived_at DateTime?  @db.DateTime(0)
+  hold_until DateTime?  @db.DateTime(0)
   // REVIEW: table_reservations_client_id_foreign references missing clients; inspect live schema before creating this constraint.
   rel_table_id Tables @relation("table_reservations_table_id_foreign", fields: [table_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "table_reservations_table_id_foreign")
   rel_customer_id Customers? @relation("table_reservations_customer_id_foreign", fields: [customer_id], references: [id], onDelete: SetNull, onUpdate: Restrict, map: "table_reservations_customer_id_foreign")
