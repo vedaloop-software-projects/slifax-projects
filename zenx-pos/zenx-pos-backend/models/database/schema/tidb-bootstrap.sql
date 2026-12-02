@@ -2352,3 +2352,17 @@ CREATE TABLE IF NOT EXISTS `document_letterheads` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `document_letterheads_key_unique` (`letterhead_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS reservation_dining_settings (client_id BIGINT UNSIGNED NOT NULL PRIMARY KEY, policy JSON NOT NULL);
+ALTER TABLE table_sessions ADD COLUMN dining_policy JSON NULL;
+ALTER TABLE table_sessions ADD COLUMN guest_count INT NULL;
+ALTER TABLE table_sessions ADD COLUMN departed_at DATETIME NULL;
+ALTER TABLE table_sessions ADD COLUMN cleaned_at DATETIME NULL;
+ALTER TABLE table_sessions ADD COLUMN request_key VARCHAR(100) NULL;
+ALTER TABLE table_reservations ADD COLUMN dining_policy JSON NULL;
+ALTER TABLE table_reservations ADD COLUMN arrived_at DATETIME NULL;
+ALTER TABLE table_reservations ADD COLUMN hold_until DATETIME NULL;
+
+ALTER TABLE table_reservations ADD COLUMN request_key VARCHAR(100) NULL;
+ALTER TABLE table_reservations ADD UNIQUE INDEX table_reservations_client_request_key (client_id, request_key);
+ALTER TABLE table_sessions ADD UNIQUE INDEX table_sessions_client_request_key (client_id, request_key);

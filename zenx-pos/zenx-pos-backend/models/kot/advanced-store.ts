@@ -1,3 +1,5 @@
+import { lockDining } from "./dining-lock.ts";
+import { defaultDiningPolicy } from "./dining-policy.ts";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { Account } from "../auth/contracts.ts";
 import { applyComplimentary, cents, complimentaryOffers, type ComplimentarySelection } from "./complimentary.ts";
@@ -84,6 +86,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
   private async save(a: Account, x: Record<string, unknown>, table: boolean) {
     return this.p.$transaction(
       async (t) => {
+        if (table) await lockDining(t, a.client.id);
         const rows = await t.kotTempTran.findMany({
           where: { client_id: a.client.id, user_id: a.user.id },
           orderBy: { id: "asc" },
@@ -319,6 +322,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             where: { id: session.id },
             data: {
               session_status: 2,
+              ...(session.dining_policy ? {} : { dining_policy: defaultDiningPolicy }),
               checkout_time: now,
               bill_no: billNo,
               bill_date: now,
@@ -361,6 +365,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       case "addMoreItems":
         return this.p.$transaction(
           async (t) => {
+            await lockDining(t, c);
             const s = await t.tableSessions.findFirst({
               where: {
                 id: big(x.tableSessionId),
@@ -512,6 +517,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       }
       case "addToTemp":
         return this.p.$transaction(async (t) => {
+          if (x.tableSessionId !== undefined) await lockDining(t, c);
           const table = await t.tables.findFirst({
             where: { id: big(x.tableId), client_id: c },
           });
@@ -519,6 +525,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           const s = await t.tableSessions.findFirst({
             where: {
               table_id: table.id,
+              ...(x.tableSessionId !== undefined ? { id: big(x.tableSessionId) } : {}),
               client_id: c,
               session_status: 1,
               checkout_time: null,

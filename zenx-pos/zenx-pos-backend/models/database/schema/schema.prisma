@@ -1648,6 +1648,11 @@ model KitTranSales {
 }
 
 model TableSessions {
+  dining_policy Json?
+  guest_count Int?
+  departed_at DateTime? @db.DateTime(0)
+  cleaned_at DateTime? @db.DateTime(0)
+  request_key String? @db.VarChar(100)
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   table_id BigInt  @db.UnsignedBigInt
@@ -1677,6 +1682,7 @@ model TableSessions {
   @@index([waiter_id], map: "table_sessions_waiter_id_index")
   @@index([customer_id], map: "table_sessions_customer_id_index")
   @@index([session_status], map: "table_sessions_session_status_index")
+  @@unique([client_id, request_key], map: "table_sessions_client_request_key")
   @@map("table_sessions")
 }
 
@@ -1806,6 +1812,10 @@ model KotBillTran {
 }
 
 model TableReservations {
+  request_key String? @db.VarChar(100)
+  dining_policy Json?
+  arrived_at DateTime? @db.DateTime(0)
+  hold_until DateTime? @db.DateTime(0)
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   table_id BigInt  @db.UnsignedBigInt
@@ -1827,6 +1837,7 @@ model TableReservations {
   rel_updated_by ClientUsers? @relation("table_reservations_updated_by_foreign", fields: [updated_by], references: [id], onDelete: SetNull, onUpdate: Restrict, map: "table_reservations_updated_by_foreign")
   @@index([reservation_time], map: "table_reservations_reservation_time_index")
   @@index([reservation_status], map: "table_reservations_reservation_status_index")
+  @@unique([client_id, request_key], map: "table_reservations_client_request_key")
   @@map("table_reservations")
 }
 
@@ -2893,4 +2904,10 @@ model ComplimentaryRules {
   updated_at DateTime @default(now()) @db.DateTime(0)
   @@index([client_id, id], map: "complimentary_rules_client_id_index")
   @@map("complimentary_rules")
+}
+
+model ReservationDiningSettings {
+  client_id BigInt @id @db.UnsignedBigInt
+  policy Json
+  @@map("reservation_dining_settings")
 }

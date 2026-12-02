@@ -57,7 +57,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   updateKotItemReady: object({ kotId: id, kotTranId: id }),
   updateKotItemServed: object({ kotId: id, kotTranId: id }),
   cancelKotItem: object({ kotId: id, kotTranId: id }),
-  addToTemp: object({ tableId: id }),
+  addToTemp: object({ tableId: id, tableSessionId: id.optional() }),
   getKotTempBillItems: object({}),
   applyCoupon: z.union([
     strictObject({

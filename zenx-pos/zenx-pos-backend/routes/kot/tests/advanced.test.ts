@@ -147,6 +147,7 @@ test('a PIN-approved complimentary product can be billed from an empty cart at z
 test('table checkout rejects a different session and catches a KOT added after loading the draft', async () => {
   const draft = { table_session_id: 1n, product_id: 10n, variant_id: 20n, qty: 1, price: 100 };
   const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     kotTempTran: { findMany: async () => [draft] },
     tableSessions: { findFirst: async ({ where }: { where: { id: bigint } }) => ({ id: where.id }) },
@@ -173,30 +174,33 @@ test('takeaway quantity removal only deletes the signed-in user’s direct item'
   assert.deepEqual(removed, { client_id: 7n, user_id: 3n, table_session_id: null, product_id: 1n, variant_id: 2n });
 });
 
-test('checkout saves both KOT rounds as one paid bill and closes the table', async () => {
+test('checkout saves both KOT rounds as one paid bill and leaves table release to the occupancy workflow', async () => {
   const lines = [100, 75].map((price, index) => ({
     table_session_id: 1n, product_id: BigInt(10 + index), variant_id: BigInt(20 + index),
     qty: 1, price, amount: price, discount_amount: 0, gst_amount: price * 0.05,
   }));
+  let sessionOpen = true;
+  let billSaves = 0;
   let header: Record<string, unknown> | undefined;
   let savedLines: Record<string, unknown>[] = [];
   let savedPayments: Record<string, unknown>[] = [];
   let closedSession: Record<string, unknown> | undefined;
   const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     kotTempTran: { findMany: async () => lines, deleteMany: async () => ({ count: 2 }) },
     tableSessions: {
-      findFirst: async () => ({ id: 1n, table_id: 5n, customer_id: null }),
+      findFirst: async () => sessionOpen ? { id: 1n, table_id: 5n, customer_id: null } : null,
       update: async ({ data }: { data: Record<string, unknown> }) => { closedSession = data; },
     },
-    tables: { update: async () => { assert.fail('Checkout should release the table through its session.'); } },
+    tables: { update: async () => { assert.fail('Checkout should not change the table master.'); } },
     kotMast: { findMany: async () => [{ id: 1n }, { id: 2n }], updateMany: async () => ({ count: 2 }) },
     kotTran: { findMany: async () => lines },
     paymentModes: { findMany: async ({ where }: { where: { id: { in: bigint[] } } }) => where.id.in.map(id => ({ id })) },
     billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
     kotBillMast: {
       findFirst: async () => ({ bill_no: '8' }),
-      create: async ({ data }: { data: Record<string, unknown> }) => { header = data; return { id: 9n }; },
+      create: async ({ data }: { data: Record<string, unknown> }) => { billSaves++; header = data; return { id: 9n }; },
     },
     kotBillTran: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => { savedLines = data; } },
     kotBillPayments: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => { savedPayments = data; } },
@@ -221,6 +225,9 @@ test('checkout saves both KOT rounds as one paid bill and closes the table', asy
   assert.equal(closedSession?.session_status, 2);
   assert.ok(closedSession?.checkout_time instanceof Date);
   assert.equal(closedSession?.bill_no, '9');
+  assert.ok(closedSession?.dining_policy);
+  assert.equal(closedSession?.departed_at, undefined);
+  assert.equal(closedSession?.cleaned_at, undefined);
   savedPayments = [];
   await assert.rejects(service.execute('saveTableBill', account, {
     tableSessionId: 1, totalAmount: 0, payment: [], complimentary: { ruleId: 9 },
@@ -231,6 +238,11 @@ test('checkout saves both KOT rounds as one paid bill and closes the table', asy
   assert.equal((comped as { total: number }).total, 0);
   assert.equal(header?.grand_total, 0);
   assert.deepEqual(savedPayments, []);
+  sessionOpen = false;
+  await assert.rejects(service.execute("saveTableBill", account, {
+    tableSessionId: 1, totalAmount: 183.75, payment: [{ paymentModeId: 1, amount: 183.75 }],
+  }), /Table session not found/);
+  assert.equal(billSaves, 2);
 });
 
 test('bill discount allocates exact cents and recalculates GST on the discounted amount', async () => {
@@ -315,6 +327,7 @@ test('a second KOT uses the same business date for lookup and save', async () =>
   let lookupDate: Date | undefined;
   let savedItem: Record<string, unknown> | undefined;
   const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     tableSessions: { findFirst: async () => ({ id: 1n, table_id: 5n, waiter_id: 3n }) },
     products: { findMany: async () => [{ id: 1n }] },
