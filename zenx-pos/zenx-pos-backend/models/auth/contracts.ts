@@ -21,6 +21,8 @@ export type Account = {
     endDate: Date | null
     // IANA zone of the store (users.time_zone); null means Asia/Kolkata.
     timeZone?: string | null
+    // Subscription plan (users.plan_id); null means no plan, so no module is locked.
+    planId?: bigint | null
   }
   businessType: string | null
   roleTitle: string | null

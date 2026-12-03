@@ -134,6 +134,9 @@ import { WebsiteEnquiryService } from './routes/website-enquiries/service.ts'
 import { createWebsiteEnquiryRouter } from './routes/website-enquiries/router.ts'
 import { createWebsiteEnquiryAdminRouter } from './routes/admin/website-enquiries-router.ts'
 import { createSubscriptionRouter } from './routes/subscription/router.ts'
+import { createPlanAdminRouter, createPlanRouter } from './routes/plans/router.ts'
+import { PlanService } from './routes/plans/service.ts'
+import { PrismaPlanStore } from './models/plans/prisma-store.ts'
 import { PurchaseMastersStore } from './models/purchase/masters-store.ts'
 import { PurchaseOrderStore } from './models/purchase/orders-store.ts'
 import { PurchaseReceiptStore } from './models/purchase/receipts-store.ts'
@@ -184,8 +187,9 @@ const passwordResetRequests = database ? new PasswordResetRequestService(new Pri
 const sessions = database ? new PrismaSessionStore(database.prisma) : undefined
 const platformSettings = database ? new PrismaPlatformSettingsStore(database.prisma) : undefined
 const registrations = database ? new PrismaRegistrationStore(database.prisma) : undefined
+const plans = database ? new PlanService(new PrismaPlanStore(database.prisma)) : undefined
 const websiteEnquiryStore = database ? new PrismaWebsiteEnquiryStore(database.prisma) : undefined
-const websiteEnquiries = websiteEnquiryStore ? new WebsiteEnquiryService(websiteEnquiryStore) : undefined
+const websiteEnquiries = websiteEnquiryStore ? new WebsiteEnquiryService(websiteEnquiryStore, async () => (await plans!.offered()).map(plan => plan.name)) : undefined
 const websiteEnquiryEmails = websiteEnquiryStore ? new WebsiteEnquiryEmailWorker(websiteEnquiryStore, new SmtpWebsiteEnquiryEmailDelivery()) : undefined
 const subscription = database ? new SubscriptionService(new PrismaSubscriptionStore(database.prisma), new SmtpInvoiceMailer(), new PrismaLetterheadStore(database.prisma), platformSettings) : undefined
 const support = database ? new SupportService(new PrismaSupportIncidentStore(database.prisma), new SmtpSupportEmailDelivery()) : undefined
@@ -270,10 +274,11 @@ const apiRouters = database ? (() => {
   createBillingRouter(auth, billing),
   createReportRouter(auth, reports),
   createIntegrationRouter(auth, integrations!),
-  createSubscriptionRouter(auth, subscription!),
+  createSubscriptionRouter(auth, subscription!, plans),
+  createPlanRouter(auth, plans!),
 
   // Purchase Management - sasi-dev
-  createPurchaseRouter(auth, purchase),
+  createPurchaseRouter(auth, purchase, plans),
 
   // ZenxPOS AI - sasi-dev
   createAiRouter(auth, ai)
@@ -288,7 +293,7 @@ const webRouters = database ? (() => {
   // Admin writes must come from the admin's own origin (CSRF); see routes/admin/session.ts.
   const adminGuard = Router()
   adminGuard.use(adminOriginGuard(adminPath, (process.env.ADMIN_ALLOWED_ORIGINS ?? '').split(','), process.env.NODE_ENV === 'production'))
-  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
+  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlanAdminRouter(adminService, plans!, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
 })() : undefined
 const readiness = database ? { async check() { await database.check(); await redis?.check() } } : undefined
 const server = createServer(createApp(readiness, apiRouters, publicDirectory, webRouters, support))

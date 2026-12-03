@@ -15,20 +15,22 @@ function data(input: ClientInput) {
   return { name: '', business_name: input.businessName, business_type_id: input.businessTypeId, email: input.email, mobile: input.mobile, contact_person: input.contactPerson, alternate_mobile: input.alternateMobile, state_id: input.stateId, city: input.city, pincode: input.pincode, website_url: input.websiteUrl, address: input.address, gst_number: input.gstNumber, gst_code: input.gstCode, pan_number: input.panNumber, fssai_number: input.fssaiNumber, trade_license_number: input.licenseNumber, amount: input.amount, discount_type: input.discountType, discount_value: input.discountValue, gst: input.gst, gst_value: calculated.gstValue, final_amount: calculated.final, start_date: input.startDate, end_date: input.endDate, subscription_duration: input.subscriptionDuration, subscription_amount: input.subscriptionAmount, subscription_discount_type: input.subscriptionDiscountType, subscription_discount_value: input.subscriptionDiscountValue, subscription_gst: input.subscriptionGst, subscription_gst_value: calculated.subscriptionGstValue, subscription_final_amount: calculated.subscriptionFinal, status: input.status, max_users: input.maxUsers,
     ...(input.whatsappEnabled === undefined ? {} : { whatsapp_enabled: input.whatsappEnabled }),
     ...(input.whatsappMonthlyQuota === undefined ? {} : { whatsapp_monthly_quota: input.whatsappMonthlyQuota }),
-    ...(input.whatsappPricePaise === undefined ? {} : { whatsapp_price_paise: input.whatsappPricePaise }) }
+    ...(input.whatsappPricePaise === undefined ? {} : { whatsapp_price_paise: input.whatsappPricePaise }),
+    ...(input.planId === undefined ? {} : { plan_id: input.planId }) }
 }
 
 export class PrismaClientAdminStore implements ClientAdminStore {
   private readonly prisma: PrismaClient
   constructor(prisma: PrismaClient) { this.prisma = prisma }
   async prerequisites() {
-    const [businessTypes, states, features, subFeatures] = await Promise.all([
+    const [businessTypes, states, features, subFeatures, plans] = await Promise.all([
       this.prisma.businessTypes.findMany({ where: { status: 1, trash: 0 }, orderBy: { business_type: 'asc' } }),
       this.prisma.states.findMany({ where: { status: 1, trash: 0 }, orderBy: { state_name: 'asc' } }),
       this.prisma.features.findMany({ where: { status: 1, trash: 0 }, orderBy: { priority: 'asc' } }),
       this.prisma.subFeatures.findMany({ where: { status: 1, trash: 0 }, orderBy: { priority: 'asc' } }),
+      this.prisma.subscriptionPlans.findMany({ where: { trash: 0 }, orderBy: [{ sort_order: 'asc' }, { id: 'asc' }], select: { id: true, plan_name: true, offer_price: true, status: true } }),
     ])
-    return { businessTypes, states, features: features.map((feature) => ({ ...feature, subFeatures: subFeatures.filter((sub) => sub.feature_id === feature.id) })) }
+    return { businessTypes, states, features: features.map((feature) => ({ ...feature, subFeatures: subFeatures.filter((sub) => sub.feature_id === feature.id) })), plans: plans.map((plan) => ({ id: plan.id, name: plan.plan_name, offerPrice: Number(plan.offer_price), active: plan.status === 1 })) }
   }
   async list(filters: ClientListFilter) {
     const where: Prisma.UsersWhereInput = { trash: 0 }
@@ -67,7 +69,7 @@ export class PrismaClientAdminStore implements ClientAdminStore {
   }
   find(id: bigint) { return this.prisma.users.findFirst({ where: { id, trash: 0 } }) as Promise<Record<string, unknown> | null> }
   async identityAvailable(email: string, mobile: string, excludeId?: bigint) { return !await this.prisma.users.findFirst({ where: { trash: 0, ...(excludeId ? { id: { not: excludeId } } : {}), OR: [{ email }, { mobile }] } }) }
-  async validateReferences(input: ClientInput) { const [business, state] = await Promise.all([this.prisma.businessTypes.findFirst({ where: { id: BigInt(input.businessTypeId), status: 1, trash: 0 } }), this.prisma.states.findFirst({ where: { id: BigInt(input.stateId), status: 1, trash: 0 } })]); return Boolean(business && state) }
+  async validateReferences(input: ClientInput) { const [business, state, plan] = await Promise.all([this.prisma.businessTypes.findFirst({ where: { id: BigInt(input.businessTypeId), status: 1, trash: 0 } }), this.prisma.states.findFirst({ where: { id: BigInt(input.stateId), status: 1, trash: 0 } }), input.planId ? this.prisma.subscriptionPlans.findFirst({ where: { id: input.planId, trash: 0 }, select: { id: true } }) : null]); return Boolean(business && state && (!input.planId || plan)) }
   async selected(db: Db, featureIds: bigint[], subFeatureIds: bigint[]) {
     const requestedFeatures = [...new Set(featureIds.map(String))].map(BigInt), requestedSubs = [...new Set(subFeatureIds.map(String))].map(BigInt)
     const subs = await db.subFeatures.findMany({ where: { id: { in: requestedSubs }, status: 1, trash: 0 } })

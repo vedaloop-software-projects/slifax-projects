@@ -4,6 +4,8 @@ import { authenticate, type AuthenticatedLocals } from '../../middlewares/auth/a
 import { PurchaseError } from '../../models/purchase/rules.ts'
 import { ApiError, type AuthService } from '../auth/service.ts'
 import type { PurchaseService } from './service.ts'
+import { requirePlanModule } from '../plans/router.ts'
+import type { PlanService } from '../plans/service.ts'
 
 const wrap = (handler: RequestHandler): RequestHandler => (request, response, next) => { Promise.resolve(handler(request, response, next)).catch(next) }
 const account = (response: Response) => (response.locals as AuthenticatedLocals).account
@@ -18,8 +20,9 @@ const idOf = (request: Request, name = 'id') => {
 const spreadsheet = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1 } }).single('file')
 
 // Store app: /api/purchase/...
-export function createPurchaseRouter(auth: AuthService, service: PurchaseService) {
-  const router = Router(), guard = authenticate(auth)
+// With plans, a store whose plan does not include the purchase module gets 403 on every route.
+export function createPurchaseRouter(auth: AuthService, service: PurchaseService, plans?: PlanService) {
+  const router = Router(), guard: RequestHandler[] = [authenticate(auth) as RequestHandler, ...(plans ? [requirePlanModule(plans, 'purchase')] : [])]
   const get = (path: string, message: string, run: (request: Request, response: Response) => Promise<unknown>) => router.get(path, guard, wrap(async (request, response) => ok(response, message, await run(request, response))))
   const post = (path: string, message: string, run: (request: Request, response: Response) => Promise<unknown>, status = 200) => router.post(path, guard, wrap(async (request, response) => ok(response, message, await run(request, response), status)))
 
@@ -101,7 +104,8 @@ export function createPurchaseRouter(auth: AuthService, service: PurchaseService
   post('/purchase/payments/:id/cheque', 'Cheque status updated.', (q, r) => service.chequeStatus(account(r), idOf(q), q.body))
 
   router.use((error: unknown, _request: Request, response: Response, next: (error: unknown) => void) => {
-    if (error instanceof ApiError || error instanceof PurchaseError) { response.status(error.status).json({ errors: error.message }); return }
+    if (error instanceof ApiError) { response.status(error.status).json({ errors: error.message, ...(error.details === undefined ? {} : { data: error.details }) }); return }
+    if (error instanceof PurchaseError) { response.status(error.status).json({ errors: error.message }); return }
     if (error instanceof multer.MulterError) { response.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ errors: error.code === 'LIMIT_FILE_SIZE' ? 'The file is larger than 2 MB.' : 'Upload one .xlsx or .csv file.' }); return }
     next(error)
   })
