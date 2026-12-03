@@ -187,7 +187,7 @@ export class PrismaBillingStore implements BillingStore {
 
   private async suspended(clientId: bigint, search?: string) {
     const rows = await this.prisma.suspendedItems.findMany({
-      where: { client_id: clientId, ...(search ? { OR: [{ suspended_number: { contains: search } }, { customer_name: { contains: search } }, { customer_mobile: { contains: search } }] } : {}) },
+      where: { client_id: clientId, NOT: { suspended_number: { startsWith: 'K' } }, ...(search ? { OR: [{ suspended_number: { contains: search } }, { customer_name: { contains: search } }, { customer_mobile: { contains: search } }] } : {}) },
       orderBy: [{ suspended_date: 'desc' }, { line_num: 'asc' }], take: 500,
     })
     const [products, variants] = await Promise.all([
@@ -693,7 +693,7 @@ export class PrismaBillingStore implements BillingStore {
         const rows = await transaction.tempBillTran.findMany({ where: { client_id: clientId, user_id: userId, bill_mode: 1 } }); if (!rows.length) throw new Error('No products available to suspend.')
         const now = new Date(), year = Number(businessParts(now).year)
         const yearStart = zonedTime(year, 1, 1), yearEnd = zonedTime(year + 1, 1, 1)
-        const last = await transaction.suspendedItems.findFirst({ where: { client_id: clientId, suspended_date: { gte: yearStart, lt: yearEnd } }, orderBy: { id: 'desc' } })
+        const last = await transaction.suspendedItems.findFirst({ where: { client_id: clientId, suspended_number: { startsWith: `${year}_${clientId}_` }, suspended_date: { gte: yearStart, lt: yearEnd } }, orderBy: { id: 'desc' } })
         const running = last ? Number(last.suspended_number.split('_')[2] ?? 0) + 1 : 1
         const suspendedNumber = `${year}_${clientId}_${running}`
         await transaction.suspendedItems.createMany({ data: rows.map(row => ({ client_id: clientId, user_id: userId, suspended_number: suspendedNumber, suspended_date: now, line_num: row.line_num, product_id: row.product_id, variant_id: row.variant_id, qty: row.qty, void_flag: row.void_flag, sm_id: row.sm_id, customer_name: typeof payload.customerName === 'string' ? payload.customerName : null, customer_mobile: typeof payload.customerMobile === 'string' ? payload.customerMobile : null, created_at: now, updated_at: now })) })
@@ -702,7 +702,7 @@ export class PrismaBillingStore implements BillingStore {
       case 'getProductDetails': return this.productDetails(clientId, bigint(payload.productId), bigint(payload.variantId))
       case 'getSuspendedItems': return this.suspended(clientId, payload.searchStr ? string(payload.searchStr) : undefined)
       case 'resumeSuspendedBill': return this.prisma.$transaction(async transaction => {
-        const suspended = await transaction.suspendedItems.findMany({ where: { client_id: clientId, suspended_number: string(payload.suspendedNumber) }, orderBy: { line_num: 'asc' } }); if (!suspended.length) throw new Error('Suspended bill not found.')
+        const suspended = await transaction.suspendedItems.findMany({ where: { client_id: clientId, suspended_number: string(payload.suspendedNumber), NOT: { suspended_number: { startsWith: 'K' } } }, orderBy: { line_num: 'asc' } }); if (!suspended.length) throw new Error('Suspended bill not found.')
         if (await transaction.tempBillTran.count({ where: { client_id: clientId, user_id: userId, ...saleLines } })) throw new Error('Clear the current bill before resuming.')
         const variants = await transaction.productVariants.findMany({ where: { client_id: clientId, id: { in: suspended.flatMap(row => row.variant_id ? [row.variant_id] : []) }, status: 1, trash: 0 } }); const map = new Map(variants.map(v => [v.id, v])); if (variants.length !== suspended.length) throw new Error('A suspended product is unavailable.')
         const now = new Date(); await transaction.tempBillTran.createMany({ data: suspended.map(row => { const variant = map.get(row.variant_id!)!; return { client_id: clientId, user_id: userId, product_id: row.product_id, variant_id: row.variant_id, qty: row.qty, mrp: variant.mrp, sale_price: variant.sale_price, cost_price: variant.cost_price, line_num: row.line_num, void_flag: row.void_flag, sm_id: row.sm_id, created_at: now, updated_at: now } }) }); await transaction.suspendedItems.deleteMany({ where: { client_id: clientId, suspended_number: string(payload.suspendedNumber) } }); return { resumed: suspended.length }

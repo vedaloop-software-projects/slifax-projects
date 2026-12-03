@@ -24,7 +24,25 @@ test('complimentary rules enforce manager approval configuration and tenant isol
       return { count: Number(!!row) }
     },
   }
-  const tx = { complimentaryRules: rules }
+  const products = [
+    { id: 10n, category_id: 2n, product_full_name: 'Soda', status: 1 },
+    { id: 11n, category_id: 2n, product_full_name: 'Meal combo', status: 1 },
+    { id: 12n, category_id: 2n, product_full_name: 'Inactive item', status: 0 },
+  ]
+  const tx = {
+    complimentaryRules: rules,
+    categories: { findMany: async () => [] },
+    products: {
+      findMany: async ({ where }: { where: { status: number } }) => products.filter(row => row.status === where.status),
+      findFirst: async ({ where }: { where: { id: bigint; status: number } }) =>
+        products.find(row => row.id === where.id && row.status === where.status),
+    },
+    productControls: {
+      findMany: async () => [{ product_id: 11n }],
+      findFirst: async ({ where }: { where: { product_id: bigint } }) =>
+        where.product_id === 11n ? { id: 1n } : null,
+    },
+  }
   const db = {
     ...tx,
     $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
@@ -58,17 +76,27 @@ test('complimentary rules enforce manager approval configuration and tenant isol
     return body
   }
   const input = {
-    name: 'Manager comp', reason: 'recovery', description: '', orderType: 'dine-in',
-    type: 'bill', categoryId: null, itemId: null, maxQuantity: null, maxBillValue: null,
+    name: 'Free soda', reason: 'recovery', description: '', orderType: 'dine-in',
+    type: 'item', categoryId: null, itemId: 10, maxQuantity: 1, maxBillValue: null,
     approvalRequired: true, validFrom: null, validTo: null, status: 1,
   }
-  await post('createComplimentaryRule', { ...input, approvalRequired: false }, 422)
   await post('createComplimentaryRule', { ...input, validFrom: '2026-02-30' }, 422)
   const { data: rule } = await post('createComplimentaryRule', input, 200)
   assert.equal(rule.id, 1)
+  assert.equal(rule.approvalRequired, true)
   assert.equal((await post('getComplimentaryRules', {}, 200, 2)).data.rows.length, 0)
   await post('getComplimentaryRules', {}, 403, 3)
   await post('deactivateComplimentaryRule', { id: rule.id }, 404, 2)
   await post('deactivateComplimentaryRule', { id: rule.id }, 200)
   assert.equal((await post('getComplimentaryRules', {}, 200)).data.rows[0].status, 0)
+  const catalog = await post('getComplimentaryCatalog', {}, 200)
+  assert.deepEqual(catalog.data.menuItems.map((item: { id: number }) => item.id), [10])
+  const freeItem = { ...input, type: 'item', maxQuantity: 1, itemId: 10 }
+  const created = await post('createComplimentaryRule', freeItem, 200)
+  assert.equal(created.data.categoryId, null)
+  assert.equal(created.data.itemId, 10)
+  await post('createComplimentaryRule', { ...freeItem, itemId: 11 }, 422)
+  await post('createComplimentaryRule', { ...freeItem, itemId: 12 }, 422)
+  await post('createComplimentaryRule', { ...freeItem, itemId: null, categoryId: 2 }, 422)
+  await post('createComplimentaryRule', { ...input, type: 'bill', itemId: null, maxQuantity: null }, 422)
 })

@@ -24,7 +24,7 @@ const common = {
 const rule = z.discriminatedUnion('type', [
   z.object({
     ...common, id: id.optional(), type: z.literal('item'),
-    categoryId: id, itemId: id.nullable(),
+    categoryId: z.null().optional(), itemId: id,
     maxQuantity: z.number().int().min(1).max(999),
     maxBillValue: z.null(), approvalRequired: z.boolean(),
   }),
@@ -32,7 +32,7 @@ const rule = z.discriminatedUnion('type', [
     ...common, id: id.optional(), type: z.literal('bill'),
     categoryId: z.null(), itemId: z.null(), maxQuantity: z.null(),
     maxBillValue: z.number().positive().max(999999999).multipleOf(0.01).nullable(),
-    approvalRequired: z.literal(true),
+    approvalRequired: z.boolean(),
   }),
 ])
 
@@ -50,7 +50,7 @@ function response(row: ComplimentaryRules) {
     categoryId: row.category_id === null ? null : Number(row.category_id),
     itemId: row.product_id === null ? null : Number(row.product_id),
     maxQuantity: row.max_quantity, maxBillValue: row.max_bill_value?.toNumber() ?? null,
-    approvalRequired: row.approval_required, status: row.status,
+    approvalRequired: row.rule_type === 'item', status: row.status,
     validFrom: isoDate(row.valid_from), validTo: isoDate(row.valid_to),
     createdAt: row.created_at, timeZone: businessZone(),
   }
@@ -96,15 +96,20 @@ export function createComplimentaryRouter(auth: AuthService, authStore: AuthStor
         select: { id: true, category_name: true, status: true },
       }) : [],
       db.products.findMany({
-        where: { client_id, trash: 0, id: { gt: BigInt(afterId ?? 0) } },
+        where: { client_id, trash: 0, status: 1, id: { gt: BigInt(afterId ?? 0) } },
         orderBy: { id: 'asc' }, take: 201,
         select: { id: true, product_full_name: true, category_id: true, status: true },
       }),
     ])
     const visible = products.slice(0, 200)
+    const combos = visible.length ? await db.productControls.findMany({
+      where: { client_id, product_id: { in: visible.map(row => row.id) }, is_combo: 1 },
+      select: { product_id: true },
+    }) : []
+    const comboIds = new Set(combos.map(row => row.product_id))
     return {
       categories: categories.map(row => ({ label: row.category_name, value: Number(row.id), status: row.status })),
-      menuItems: visible.map(row => ({
+      menuItems: visible.filter(row => !comboIds.has(row.id)).map(row => ({
         id: Number(row.id), categoryId: Number(row.category_id), productName: row.product_full_name, status: row.status,
       })),
       nextAfterId: products.length > 200 ? Number(visible.at(-1)?.id) : null,
@@ -115,31 +120,32 @@ export function createComplimentaryRouter(auth: AuthService, authStore: AuthStor
     return async (account: Account, body: unknown) => {
       const input = parse(rule, body)
       if (editing !== (input.id !== undefined)) throw new ApiError(422, 'Invalid rule ID.')
+      if (!editing && input.type === 'bill') throw new ApiError(422, 'Use Bill Buster for new full-bill offers.')
       if (input.validFrom && input.validTo && input.validFrom > input.validTo)
         throw new ApiError(422, 'End date cannot be before the start date.')
       const client_id = account.client.id
       return db.$transaction(async tx => {
         if (input.type === 'item') {
-          const category = await tx.categories.findFirst({
-            where: { id: BigInt(input.categoryId), client_id, trash: 0, status: 1 },
-            select: { id: true },
-          })
-          if (!category) throw new ApiError(422, 'Select an active category.')
-          if (input.itemId !== null) {
-            const product = await tx.products.findFirst({
-              where: { id: BigInt(input.itemId), client_id, category_id: category.id, trash: 0, status: 1 },
+          const productId = BigInt(input.itemId)
+          const [product, combo] = await Promise.all([
+            tx.products.findFirst({
+              where: { id: productId, client_id, trash: 0, status: 1 },
               select: { id: true },
-            })
-            if (!product) throw new ApiError(422, 'Select an active item in this category.')
-          }
+            }),
+            tx.productControls.findFirst({
+              where: { client_id, product_id: productId, is_combo: 1 },
+              select: { id: true },
+            }),
+          ])
+          if (!product || combo) throw new ApiError(422, 'Select an active non-combo item.')
         }
         const fields = {
           name: input.name, reason: input.reason, description: input.description,
           rule_type: input.type, order_type: input.orderType, status: input.status,
-          category_id: input.categoryId === null ? null : BigInt(input.categoryId),
+          category_id: null,
           product_id: input.itemId === null ? null : BigInt(input.itemId),
           max_quantity: input.maxQuantity, max_bill_value: input.maxBillValue,
-          approval_required: input.approvalRequired,
+          approval_required: input.type === 'item',
           valid_from: input.validFrom ? new Date(input.validFrom) : null,
           valid_to: input.validTo ? new Date(input.validTo) : null,
           updated_by: account.user.id, updated_at: new Date(),
@@ -147,7 +153,7 @@ export function createComplimentaryRouter(auth: AuthService, authStore: AuthStor
         if (input.id === undefined) {
           return response(await tx.complimentaryRules.create({ data: { ...fields, client_id, created_by: account.user.id } }))
         }
-        const where = { id: BigInt(input.id), client_id }
+        const where = { id: BigInt(input.id), client_id, ...(input.type === 'bill' ? { rule_type: 'bill' } : {}) }
         if (!(await tx.complimentaryRules.updateMany({ where, data: fields })).count)
           throw new ApiError(404, 'Complimentary rule not found.')
         return response(await tx.complimentaryRules.findFirstOrThrow({ where }))

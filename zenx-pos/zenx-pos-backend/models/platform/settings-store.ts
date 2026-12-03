@@ -11,7 +11,7 @@ export class PrismaPlatformSettingsStore implements PlatformSettingsStore {
 
   async list() {
     if (this.cached && Date.now() - this.cached.at < CACHE_MS) return this.cached.values
-    const rows = await this.prisma.platformSettings.findMany({ select: { setting_key: true, setting_value: true } })
+    const rows = await this.prisma.platformSettings.findMany({ where: { NOT: { setting_key: { startsWith: 'complimentary_pin:' } } }, select: { setting_key: true, setting_value: true } })
     const values = { ...platformSettingDefaults, ...Object.fromEntries(rows.map(row => [row.setting_key, row.setting_value])) }
     this.cached = { at: Date.now(), values }
     return values

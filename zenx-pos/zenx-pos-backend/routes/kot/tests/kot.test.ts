@@ -24,18 +24,25 @@ test('reservation availability and cursor pages expose the ZPR response contract
   assert.ok(store.clientIds.every(clientId => clientId === 7n));
 });
 
-test('KOT menu returns the dietary type stored on each product', async () => {
+test('KOT menu returns product dietary types and variants with mode-specific prices', async () => {
   const { PrismaKotStore } = await import('../../../models/kot/prisma-store.ts');
   const dietaryTypes = ['veg', 'non_veg', 'not_applicable'];
   const products = dietaryTypes.map((dietary_type, index) => ({ id: BigInt(index + 1), dietary_type }));
   const database = {
     products: { findMany: async () => products },
-    productVariants: { findMany: async () => products.map(({ id }) => ({ id, product_id: id })) },
+    productVariants: { findMany: async () => [
+      ...products.map(({ id }) => ({ id, product_id: id, pack_size: 'Regular', sale_price: 90, dine_in_price: 90, take_away_price: 85 })),
+      { id: 4n, product_id: 1n, pack_size: 'Large', sale_price: 150, dine_in_price: 150, take_away_price: 140 },
+    ] },
     unitTypes: { findMany: async () => [] },
   };
   const service = new KotService(new PrismaKotStore({ dayCloseDetails: { findFirst: async () => null }, ...database } as never), new Auth());
   const menu = await service.products(account, { searchStr: null, categoryId: null, subCategoryId: null });
   assert.deepEqual(menu.map(row => (row as { dietaryType: string }).dietaryType), dietaryTypes);
+  assert.deepEqual((menu[0] as { variants: unknown[] }).variants, [
+    { variantId: 1, packSize: 'Regular', salePrice: 90, dineInPrice: 90, takeAwayPrice: 85 },
+    { variantId: 4, packSize: 'Large', salePrice: 150, dineInPrice: 150, takeAwayPrice: 140 },
+  ]);
 });
 
 test('a reservation crossing midnight blocks the next day but allows adjacent bookings', async () => {
@@ -45,10 +52,15 @@ test('a reservation crossing midnight blocks the next day but allows adjacent bo
     reservation_status: 1,
     reservation_time: new Date('2026-10-08T23:30:00Z'),
     duration_minutes: 90,
+    dining_policy: null,
+    hold_until: null,
   };
   const database = {
     tables: { findFirst: async () => ({ table_under_maintenance: 0 }) },
+    reservationDiningSettings: { findUnique: async () => null },
+    tableSessions: { findMany: async () => [] },
     tableReservations: {
+      findFirst: async () => existing,
       findMany: async ({ where }: { where: { reservation_time: { lt: Date; gte?: Date }; id?: { not: bigint } } }) => {
         assert.equal(where.reservation_time.gte, undefined);
         return existing.reservation_time < where.reservation_time.lt && where.id?.not !== existing.id ? [existing] : [];
