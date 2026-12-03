@@ -471,6 +471,53 @@ test('dashboard series SQL keeps bound timezone offsets out of GROUP BY', async 
   assert.equal(query!.values.includes('+05:30'), true)
 })
 
+test('restaurant dashboard uses KOT totals and keeps the retail response unchanged', async () => {
+  const { PrismaReportStore } = await import('../../../models/reports/prisma-store.ts')
+  const now = new Date('2026-10-30T12:00:00Z')
+  const none = { findMany: async () => [] }
+  let restaurantQueries = 0
+  const fake = {
+    $queryRaw: async (query: { sql: string } | TemplateStringsArray) => {
+      const sql = 'sql' in query ? query.sql : query.join('?')
+      if (sql.includes('FROM table_sessions')) return [{ id: 4n, date: now, amount: 300 }]
+      if (sql.includes('FROM kot_temp_tran')) return [{ id: 9n, date: now, amount: 125 }]
+      if (sql.includes('FROM kot_bill_payments')) return [{ paymentModeId: 1n, paymentMode: 'Cash', amount: 1650 }]
+      if (sql.includes('FROM kot_bill_mast')) return [{ period_type: 'weekly', period_key: '2026-10-29', total: 1100 }]
+      return []
+    },
+    $transaction: async (queries: Promise<unknown>[]) => {
+      restaurantQueries++
+      return Promise.all(queries)
+    },
+    billMaster: none, prevBillMaster: none, billPayments: none, prevBillPayments: none,
+    paymentModes: none, expenses: none, billTran: none, prevBillTran: none, customers: none,
+    kotBillMast: {
+      groupBy: async () => [{ bill_type: 0, _count: { _all: 12 }, _sum: { grand_total: 1200 } }],
+      findMany: async () => [{ id: 1n, bill_no: 'K1', bill_date: now, bill_type: 0, grand_total: 100, bill_mode: 5 }],
+    },
+    kotPrevBillMast: {
+      ...none,
+      groupBy: async () => [{ bill_type: 2, _count: { _all: 3 }, _sum: { grand_total: 450 } }],
+    },
+  }
+  const store = new PrismaReportStore(fake as never)
+  const retail = await store.dashboard(7n, now)
+  assert.equal(restaurantQueries, 0)
+  assert.equal('restaurant' in retail, false)
+  assert.equal(retail.totalSales, 0)
+
+  const restaurant = await store.dashboard(7n, now, true)
+  assert.equal(restaurantQueries, 1)
+  assert.equal(restaurant.totalSales, 1650)
+  assert.equal(restaurant.totalBills, 15)
+  assert.equal(restaurant.salesPercentage, 50)
+  assert.equal(restaurant.paymentSummary[0]?.amount, 1650)
+  assert.deepEqual(restaurant.restaurant?.dineIn, { count: 12, amount: 1200 })
+  assert.deepEqual(restaurant.restaurant?.takeAway, { count: 3, amount: 450 })
+  assert.deepEqual(restaurant.restaurant?.active, { dineInCount: 1, takeAwayCount: 1, amount: 425 })
+  assert.deepEqual(restaurant.restaurant?.recentOrders.map(order => order.status), ['Active', 'Active', 'Cancelled'])
+})
+
 test('stock movement balances work back from current stock and add up per day and per group', async () => {
   const store = new Store(), service = new ReportService(store, new Auth(), 25)
   const variant = (variantId: bigint, currentQty: number) => ({ productId: 2n, variantId, productCode: 'P1', variantCode: `V${variantId}`, productName: 'Rice', category: 'Food', subCategory: 'Grains', brand: 'Acme', currentQty })

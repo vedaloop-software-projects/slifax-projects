@@ -30,6 +30,8 @@ const asDate = (v: unknown) => {
   return zonedTime(y!, m!, d!);
 };
 const range = (d: Date) => businessDayRange(d);
+import { findActiveWaiter } from "./waiter.ts";
+
 const dayCloseBlocked = new Set<AdvancedKotOperation>(["addMoreItems", "addToTemp", "applyCoupon", "applyBillDiscount", "applyKotItemDiscount", "saveTableBill", "addDirectBillItem", "saveTakeawayBill", "KotResumeSuspendedBill"]);
 const audit = (a: Account, type: string, description: string, n: Date) => ({
   client_id: a.client.id,
@@ -375,6 +377,14 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               },
             });
             if (!s) throw new Error("Table session not found.");
+            const waiter = x.waiterId == null ? null : await findActiveWaiter(t, c, big(x.waiterId));
+            if (x.waiterId != null && !waiter) throw new Error("Invalid waiter.");
+            if (waiter && waiter.id !== s.waiter_id) {
+              await t.tableSessions.updateMany({
+                where: { id: s.id, client_id: c },
+                data: { waiter_id: waiter.id, updated_by: u, updated_at: new Date() },
+              });
+            }
             const items = x.items as Array<{
                 productId: number;
                 variantId: number;
@@ -424,7 +434,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                   kot_date: kotDate,
                   table_session_id: s.id,
                   table_id: s.table_id,
-                  waiter_id: s.waiter_id ?? u,
+                  waiter_id: waiter?.id ?? s.waiter_id ?? u,
                   remarks: typeof x.remarks === "string" ? x.remarks : null,
                   created_by: u,
                   updated_by: u,

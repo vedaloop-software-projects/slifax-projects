@@ -48,6 +48,7 @@ const result = (v: string) => {
     missing: [404, "Reservation not found."],
     occupied: [409, "Table is already occupied."],
     product_missing: [422, "Invalid product or variant."],
+    waiter_missing: [422, "Select an active waiter."],
     session_missing: [404, "Table session not found."],
     same: [400, "Source and destination tables cannot be the same."],
     reserved: [409, "There is insufficient time before the next reservation hold."],
@@ -73,7 +74,7 @@ export class KotService {
   private async auth(
     a: Account,
     op: "view" | "add" | "edit",
-    feature?: "tablereservation" | "tablelayout",
+    feature?: "tablereservation" | "tablelayout" | "salesbilling",
   ) {
     const p = await this.a.listPermissions(a.client.id, a.user.roleId);
     if (
@@ -417,6 +418,7 @@ export class KotService {
         remarks: str,
         items,
         requestKey: z.string().trim().min(1).max(100).optional(),
+        waiterId: id.optional(),
       })
       .refine(
         (value) =>
@@ -426,6 +428,7 @@ export class KotService {
     if (!p.success) throw new ApiError(422, "Invalid table session.");
     const outcome = await this.s.startSession(a, {
         tableId: BigInt(p.data.tableId),
+        ...(p.data.waiterId ? { waiterId: BigInt(p.data.waiterId) } : {}),
         ...(p.data.customerName && p.data.customerMobile
           ? {
               customerName: p.data.customerName,
@@ -473,6 +476,24 @@ export class KotService {
         BigInt(p.data.toTableId),
       ),
     );
+  }
+  async listWaiters(a: Account) {
+    const permissions = await this.a.listPermissions(a.client.id, a.user.roleId);
+    if (!permissions.some(grant => {
+      const feature = norm(grant.subFeature ?? grant.feature);
+      return (feature.includes("kot") && (grant.add === 1 || grant.edit === 1)) ||
+        (feature === "salesbilling" && grant.edit === 1);
+    })) throw new ApiError(403, "You do not have permission to select a waiter.");
+    if (!this.s.listWaiters) throw new ApiError(501, "Waiter selection is unavailable.");
+    return this.bound(await this.s.listWaiters(a.client.id, this.limit)).rows;
+  }
+
+  async assignWaiter(a: Account, b: unknown) {
+    await this.auth(a, "edit", "salesbilling");
+    const parsed = z.object({ tableSessionId: id, waiterId: id }).safeParse(b);
+    if (!parsed.success) throw new ApiError(422, "Invalid waiter assignment.");
+    if (!this.s.assignWaiter) throw new ApiError(501, "Waiter assignment is unavailable.");
+    result(await this.s.assignWaiter(a, BigInt(parsed.data.tableSessionId), BigInt(parsed.data.waiterId)));
   }
   async session(a: Account, b: unknown) {
     await this.auth(a, "view");

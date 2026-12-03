@@ -94,13 +94,26 @@ test('combo SQL and API persist definitions across restart, isolate tenants, and
   await post('addCombo', { ...custom, groups: [{ ...custom.groups[0], min: 2 }] }, 422)
   const customizable = await post('addCombo', custom)
   assert.equal(customizable.originalPrice, null)
+  const catalog = createDatabase(config)
+  try {
+    await catalog.prisma.$executeRaw`UPDATE products SET product_full_name = 'Lunch 100%_Special' WHERE id = 1 AND client_id = 1`
+  } finally {
+    await catalog.close()
+  }
   await first.close()
 
   const restarted = await start()
   const after = restarted.post
-  assert.deepEqual((await after('getComboById', { id: saved.id })).items, [{ itemId: '21', quantity: 2 }])
+  const renamed = await after('getComboById', { id: saved.id })
+  assert.equal(renamed.comboName, 'Lunch 100%_Special')
+  assert.deepEqual(renamed.items, [{ itemId: '21', quantity: 2 }])
   assert.deepEqual((await after('getComboById', { id: customizable.id })).groups[0].itemIds, ['21', '31'])
-  assert.equal((await after('getCombos', { search: 'Build', type: 'customizable', status: 0 })).rows[0].id, customizable.id)
+  const matches = await after('getCombos', { search: '100%_Special', type: 'customizable', status: 0 })
+  assert.equal(matches.pagination.total, 1)
+  assert.equal(matches.rows[0].id, customizable.id)
+  assert.equal(matches.rows[0].comboName, renamed.comboName)
+  assert.equal((await after('getCombos', { search: 'Build a Meal' })).pagination.total, 0)
+  assert.equal((await after('getCombos', { search: '%missing' })).pagination.total, 0)
   assert.equal((await after('getCombos', { search: null })).pagination.total, 2)
   assert.equal((await after('getCombos', { pageSize: 1, page: 2 })).rows[0].id, saved.id)
   assert.equal((await after('getCombos', {}, 200, '2')).pagination.total, 0)
