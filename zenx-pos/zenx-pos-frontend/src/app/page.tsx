@@ -55,7 +55,7 @@ export default function HomePage() {
         <div className="zx-shell">
           <div className="zx-section-heading" data-reveal>
             <div><p className="zx-eyebrow">A PLAN FOR THE WAY YOU GROW</p><h2>Built around you.<br /><span>Quoted for your business.</span></h2></div>
-            <Link href="/pricing#comparison" className="zx-text-link">Compare Standard &amp; Premium <ArrowUpRight size={19} aria-hidden /></Link>
+            <Link href="/pricing#comparison" className="zx-text-link">Compare plans &amp; prices <ArrowUpRight size={19} aria-hidden /></Link>
           </div>
           <div className="zx-plans-art" data-reveal>
             <div className="zx-plans-light" aria-hidden />
@@ -63,8 +63,8 @@ export default function HomePage() {
             <span className="zx-plans-caption"><span className="zx-live-dot" /> Different businesses. One connected platform.</span>
           </div>
           <div className="zx-plan-options" data-reveal>
-            <Link href="/pricing#plans"><div><span className="zx-plan-kicker">FOR YOUR EVERYDAY</span><h3>Standard</h3><p>Billing, inventory and the essentials to run your store.</p></div><span className="zx-plan-link">Explore plan <ArrowUpRight size={19} aria-hidden /></span></Link>
-            <Link href="/pricing#plans"><div><span className="zx-plan-kicker">FOR YOUR NEXT CHAPTER</span><h3>Premium</h3><p>Bring your locations and integrations into one bigger picture.</p></div><span className="zx-plan-link">Explore plan <ArrowUpRight size={19} aria-hidden /></span></Link>
+            <Link href="/pricing#plans"><div><span className="zx-plan-kicker">FOR YOUR EVERYDAY</span><h3>Basic</h3><p>Billing, inventory and the essentials to run your store.</p></div><span className="zx-plan-link">Explore plan <ArrowUpRight size={19} aria-hidden /></span></Link>
+            <Link href="/pricing#plans"><div><span className="zx-plan-kicker">FOR YOUR NEXT CHAPTER</span><h3>Premium</h3><p>Everything in Basic, plus purchase orders, GRN and supplier payments.</p></div><span className="zx-plan-link">Explore plan <ArrowUpRight size={19} aria-hidden /></span></Link>
           </div>
         </div>
       </section>

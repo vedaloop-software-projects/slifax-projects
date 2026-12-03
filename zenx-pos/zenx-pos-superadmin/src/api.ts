@@ -70,8 +70,11 @@ export const api = {
     return request(path, { method: 'POST', body: JSON.stringify(values) })
   },
   async deleteResource(resource: Resource, id: string) { await request(`/admin/${resource.remove}/${id}`, { method: 'POST', body: '{}' }) },
-  async prerequisites() { return (await request<{ data: { businessTypes: Row[]; states: Row[]; features: (Row & { subFeatures?: Row[] })[] } }>('/admin/prerequisites')).data },
+  async prerequisites() { return (await request<{ data: { businessTypes: Row[]; states: Row[]; features: (Row & { subFeatures?: Row[] })[]; plans: PlanOption[] } }>('/admin/prerequisites')).data },
   async listClients(filters: Record<string, unknown> = {}, contracts = false) { return request<ListResult>(`/admin/${contracts ? 'contrat_details' : 'clients'}?${query(filters)}`) },
+  async plans() { return (await request<{ data: Plan[] }>('/admin/plans')).data },
+  async savePlan(values: PlanInput, id?: number) { return (await request<{ message: string; data: Plan }>(`/admin/plans${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(values) })).data },
+  async deletePlan(id: number) { await request(`/admin/plans/${id}`, { method: 'DELETE' }) },
   async getClient(id: string) { return (await request<{ data: Row }>(`/admin/edit/client/${id}`)).data },
   async saveClient(values: Record<string, unknown>, id?: string, logo?: File) {
     const body = new FormData()
@@ -138,6 +141,9 @@ export const api = {
   async resetRequestedPassword(requestId: string, newPassword: string, confirmPassword: string) { await request(`/admin/password-reset-requests/${requestId}/reset`, { method: 'POST', body: JSON.stringify({ newPassword, confirmPassword }) }) },
 }
 
+export type PlanOption = { id: number; name: string; offerPrice: number; active: boolean }
+export type Plan = { id: number; name: string; tagline: string | null; mrp: number; offerPrice: number; discountPercent: number; period: 'month'; modules: string[]; moduleLabels: string[]; features: string[]; priceNote: string | null; sortOrder: number; active: boolean; clients: number }
+export type PlanInput = { name: string; tagline: string; mrp: number; offerPrice: number; modules: string[]; features: string[]; priceNote: string; sortOrder: number; active: boolean }
 export type WhatsAppTemplate = { id: number; name: string; category: string; body: string; variables: { key: string; label: string }[]; providerTemplate: string; language: string; status: number; sortOrder: number; updatedAt: string | null }
 export type WhatsAppProviderTemplate = { name: string; language: string; category: string; status: string; body: string; variables: number }
 export type WhatsAppClientSettings = {

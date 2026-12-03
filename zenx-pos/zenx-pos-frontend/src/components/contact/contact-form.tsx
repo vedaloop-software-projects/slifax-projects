@@ -16,13 +16,15 @@ type ContactFormProps = {
   subject?: string
   onSubjectChange?: (value: string) => void
   selectedSolution?: string
+  /** Plan names the enquiry API accepts (the live plans); anything else is sent as 'Help me choose'. */
+  planOptions?: readonly string[]
 }
 const emptyValues: Values = { name: '', businessName: '', mobile: '', email: '', businessTypeId: '', city: '', subject: '', message: '' }
 const subscribeToHydration = () => () => {}
 const clientReady = () => true
 const serverReady = () => false
 
-export function ContactForm({ className = '', mode = 'contact', initialSubject = '', subject, onSubjectChange, selectedSolution }: ContactFormProps) {
+export function ContactForm({ className = '', mode = 'contact', initialSubject = '', subject, onSubjectChange, selectedSolution, planOptions = [] }: ContactFormProps) {
   const formId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const submitting = useRef(false)
@@ -77,7 +79,7 @@ export function ContactForm({ className = '', mode = 'contact', initialSubject =
     try {
       const input: Omit<EnquiryInput, 'submissionId'> = {
         type: mode,
-        selectedPlan: mode === 'quote' ? selectedSolution === 'Standard' || selectedSolution === 'Premium' ? selectedSolution : 'Help me choose' : null,
+        selectedPlan: mode === 'quote' ? selectedSolution && planOptions.includes(selectedSolution) ? selectedSolution : 'Help me choose' : null,
         contactPersonName: cleaned.name, businessName: cleaned.businessName,
         mobile: cleaned.mobile, email: cleaned.email.toLowerCase(),
         businessTypeId: cleaned.businessTypeId ? Number(cleaned.businessTypeId) : null,
