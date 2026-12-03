@@ -11,7 +11,7 @@ const mobile = z.string().trim().max(30).regex(/^[+\d\s()-]+$/, 'Enter a valid I
 const inputSchema = z.object({
   submissionId: z.string().uuid().transform(value => value.toLowerCase()),
   type: z.enum(['quote', 'contact']),
-  selectedPlan: z.enum(['Standard', 'Premium', 'Help me choose']).nullable(),
+  selectedPlan: z.string().trim().min(1).max(30).nullable(),
   businessName: z.string().trim().min(2).max(255),
   contactPersonName: z.string().trim().min(2).max(255),
   mobile,
@@ -28,11 +28,15 @@ const fingerprint = (input: WebsiteEnquiryInput) => createHash('sha256').update(
 
 export class WebsiteEnquiryService {
   readonly store: WebsiteEnquiryStore
-  constructor(store: WebsiteEnquiryStore) { this.store = store }
+  // Names of the plans on sale; a quote may pick one of them or 'Help me choose'.
+  private readonly planNames: () => Promise<string[]>
+  constructor(store: WebsiteEnquiryStore, planNames: () => Promise<string[]> = async () => ['Standard', 'Premium']) { this.store = store; this.planNames = planNames }
 
   async submit(body: unknown, requesterIp: string | null) {
     const parsed = inputSchema.safeParse(body)
     if (!parsed.success) throw new ApiError(422, parsed.error.issues[0]?.message ?? 'Enter valid enquiry details.')
+    const plan = parsed.data.selectedPlan
+    if (plan !== null && plan !== 'Help me choose' && !(await this.planNames()).includes(plan)) throw new ApiError(422, 'Choose one of the plans shown, or Help me choose.')
     const input: WebsiteEnquiryInput = { ...parsed.data, businessTypeId: parsed.data.businessTypeId === null ? null : BigInt(parsed.data.businessTypeId) }
     const hash = fingerprint(input)
     const existing = await this.store.findSubmission(input.submissionId)

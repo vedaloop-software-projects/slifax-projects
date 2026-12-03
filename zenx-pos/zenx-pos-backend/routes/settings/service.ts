@@ -40,6 +40,17 @@ export class SettingsService {
   async saveBilling(account:Account,input:unknown){await this.auth(account,'edit','billing');const parsed=billing.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid billing settings.');this.result(await this.s.saveBilling(account,{...parsed.data,descriptions:parsed.data.descriptions.map(item=>({...item,id:item.id===null?null:BigInt(item.id)}))}))}
   async deleteBilling(account:Account,input:unknown){await this.auth(account,'edit','billing');const parsed=one.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid description ID.');this.result(await this.s.deleteBillingDescription(account,BigInt(parsed.data.id)))}
   async getKot(account:Account){await this.auth(account,'view','kot');const value=await this.s.getKot(account.client.id);return{...value,descriptions:value.descriptions.map(item=>({...item,id:Number(item.id)}))}}
+  async getKotPrintSettings(account: Account) {
+    await this.auth(account, 'view', 'kot');
+    const [kot, hardware] = await Promise.all([this.s.getKot(account.client.id), this.s.getHardware(account.client.id)]);
+    return { kotFormatNumber: kot.kotFormatNumber ?? 'KOT002', kotPrinterPath: hardware.kotPrinterPath };
+  }
+  async saveKotFormat(account: Account, input: unknown) {
+    await this.auth(account, 'edit', 'kot');
+    const parsed = z.object({ kotFormatNumber: z.enum(['KOT001', 'KOT002']) }).strict().safeParse(input);
+    if (!parsed.success) throw new ApiError(422, 'Invalid KOT format.');
+    await this.s.saveKotFormat(account, parsed.data.kotFormatNumber);
+  }
   async saveKot(account:Account,input:unknown){await this.auth(account,'edit','kot');const parsed=kot.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid KOT settings.');this.result(await this.s.saveKot(account,{...parsed.data,descriptions:parsed.data.descriptions.map(item=>({...item,id:item.id===null?null:BigInt(item.id)}))}))}
   async deleteKot(account:Account,input:unknown){await this.auth(account,'edit','kot');const parsed=one.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid description ID.');this.result(await this.s.deleteKotDescription(account,BigInt(parsed.data.id)))}
 }

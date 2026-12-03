@@ -1,15 +1,396 @@
 import assert from'node:assert/strict';import{test}from'node:test';import type{Account,AuthStore,PermissionRow}from'../../../models/auth/contracts.ts';import{advancedKotOperations,type AdvancedKotOperation,type KotAdvancedStore}from'../../../models/kot/advanced-contracts.ts';import{ApiError}from'../../auth/service.ts';import{KotAdvancedService}from'../advanced-service.ts';
 import type{PrismaClient}from'@prisma/client';import{PrismaKotAdvancedStore}from'../../../models/kot/advanced-store.ts';
+import { hash } from 'bcryptjs';
 const account:Account={user:{id:3n,clientId:7n,name:'Waiter',mobile:'9876543210',email:'a@x',passwordHash:null,roleId:4,updatedAt:null},client:{id:7n,businessTypeId:2,businessName:'Cafe',logo:null,address:'',city:'',startDate:new Date('2025-01-01'),endDate:new Date('2030-01-01')},businessType:'Restaurant',roleTitle:'Waiter'};
 class Auth implements AuthStore{permissions:PermissionRow[]=[{featureId:1n,feature:'KOT',featurePriority:1,subFeatureId:null,subFeature:null,subFeaturePriority:null,view:1,add:1,edit:1}];async findAccountByLogin(){return null}async findAccountByIdentity(){return null}async listPermissions(){return this.permissions}async getProfile(){return null}async recordAudit(){}async changePassword(){return new Date()}}
+// Fakes default to a business day that is still open.
+const openDay=<T extends object>(db:T)=>({dayCloseDetails:{findFirst:async()=>null},...db});
 class Store implements KotAdvancedStore{calls:AdvancedKotOperation[]=[];async execute(operation:AdvancedKotOperation){this.calls.push(operation);return{operation}}}
-const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},applyBillDiscount:{discountPercentage:10,couponId:null},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
-test('all remaining 19 KOT operations validate and enforce server permissions',async()=>{const store=new Store(),service=new KotAdvancedService(store,new Auth());for(const operation of advancedKotOperations)assert.deepEqual(await service.execute(operation,account,valid[operation]),{operation});assert.deepEqual(store.calls,advancedKotOperations)});
+
+test('complimentary eligibility follows the current cart, and only free items require a PIN', async () => {
+  const base = { status: 1, max_bill_value: null, reason: 'celebration' };
+  const rules = [
+    { ...base, id: 1n, name: 'Birthday', rule_type: 'bill' },
+    { ...base, id: 2n, name: 'Service recovery', rule_type: 'item', product_id: 10n, max_quantity: 1 },
+    { ...base, id: 3n, name: 'Other product', rule_type: 'item', product_id: 11n, max_quantity: 1 },
+    { ...base, id: 4n, name: 'Maximum 100', rule_type: 'bill', max_bill_value: 100 },
+  ];
+  const pinHash = await hash('0042', 4);
+  const database = {
+    kotTempTran: { findMany: async () => [
+      { product_id: 10n, variant_id: 20n, amount: 180, qty: 2, discount_amount: 0, gst_amount: 9 },
+    ] },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+    complimentaryRules: { findMany: async ({ where }: { where: { client_id: bigint; status: number; order_type: { in: string[] } } }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.status, 1);
+      assert.deepEqual(where.order_type.in, ['all', 'takeaway']);
+      return rules;
+    } },
+    products: { findMany: async () => [{ id: 10n, category_id: 5n }] },
+    productControls: { findMany: async () => [] },
+    platformSettings: { findUnique: async () => ({ setting_value: pinHash }) },
+  };
+const service = new KotAdvancedService(
+  new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient),
+  new Auth()
+);
+  const get = (complimentary?: unknown) => service.execute('getKotComplimentary', account, { billType: 2, complimentary });
+  const offers = await get() as { id: number; requiresPin: boolean }[];
+  assert.deepEqual(offers.map(({ id, requiresPin }) => [id, requiresPin]), [[1, false], [2, true]]);
+  assert.equal((await get({ ruleId: 1 }) as { amount: number }).amount, 189);
+  await assert.rejects(get({ ruleId: 2, variantId: 20, quantity: 1, pin: '0024' }), /Invalid complimentary PIN/);
+  await assert.rejects(get({ ruleId: 2, variantId: 20, quantity: 2, pin: '0042' }), /Invalid complimentary item or quantity/);
+  assert.equal((await get({ ruleId: 2, variantId: 20, quantity: 1, pin: '0042' }) as { amount: number }).amount, 94.5);
+});
+
+test('POS Bill Buster revalidates the qualifying subtotal and saves discounts or a free item', async () => {
+  let billed: Array<Record<string, unknown>> = [];
+  const rows = [{
+    id: 1n, product_id: 10n, variant_id: 20n, table_session_id: null,
+    amount: 200, price: 200, qty: 1, discount_amount: 0, gst_amount: 10, gst_percentage: 5,
+  }];
+  const schemes = [
+    { id: 1n, scheme_name: '10% off', bill_amount: 100, discount_percentage: 10 },
+    { id: 2n, scheme_name: 'Free soda', bill_amount: 200, discount_percentage: 0 },
+    { id: 3n, scheme_name: 'Item discount', bill_amount: 200, discount_percentage: 0 },
+  ];
+  const database = {
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    kotTempTran: { findMany: async () => rows, deleteMany: async () => ({ count: 1 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+    paymentModes: { findMany: async () => [{ id: 1n }] },
+    billBusters: { findMany: async ({ where }: { where: { client_id: bigint; status: number; bill_amount: { lte: number } } }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.status, 1);
+      return schemes.filter(scheme => scheme.bill_amount <= where.bill_amount.lte);
+    } },
+    childBillBusters: { findMany: async () => [
+      { id: 4n, bill_buster_id: 2n, product_id: 11n, variant_id: 21n, free_qty: 1, discount_percentage: 0 },
+      { id: 5n, bill_buster_id: 3n, product_id: 10n, variant_id: 20n, free_qty: 0, discount_percentage: 25 },
+    ] },
+    products: {
+      findMany: async () => [{ id: 10n, product_full_name: 'Burger' }, { id: 11n, product_full_name: 'Soda' }],
+      updateMany: async () => ({ count: 1 }),
+    },
+    productControls: { findMany: async () => [{ product_id: 10n }] },
+    productVariants: {
+      findMany: async () => [{ id: 20n, product_id: 10n, pack_size: 'Regular' }, { id: 21n, product_id: 11n, pack_size: '250 ml' }],
+      updateMany: async () => ({ count: 1 }),
+      aggregate: async () => ({ _sum: { variant_qty: 9 } }),
+    },
+    kotBillMast: { findFirst: async () => null, create: async () => ({ id: 1n }) },
+    kotBillTran: { createMany: async ({ data }: { data: Array<Record<string, unknown>> }) => { billed = data; } },
+    kotBillPayments: { createMany: async () => ({}) },
+    audits: { create: async () => ({}) },
+  };
+const service = new KotAdvancedService(
+  new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient),
+  new Auth()
+);
+  const get = (schemeId: number, rewardIds: number[]) => service.execute('getKotBillBusters', account, { billBuster: { schemeId, rewardIds } }) as Promise<{ amount: number }>;
+  assert.equal((await get(3, [5])).amount, 52.5);
+  const save = (schemeId: number, rewardIds: number[], totalAmount: number) => service.execute('saveTakeawayBill', account, {
+    billType: 2, totalAmount, payment: [{ paymentModeId: 1, amount: totalAmount }], billBuster: { schemeId, rewardIds },
+  });
+  await save(1, [], 189);
+  assert.equal(billed[0]?.discount_amount, 20);
+  assert.equal(billed[0]?.gst_amount, 9);
+  await save(2, [4], 210);
+  assert.equal(billed[1]?.variant_id, 21n);
+  assert.equal(billed[1]?.price, 0);
+  rows[0]!.amount = 199;
+  await assert.rejects(save(2, [4], 210), /no longer applicable/);
+});
+
+test('a PIN-approved complimentary product can be billed from an empty cart at zero', async () => {
+  let billed: Array<Record<string, unknown>> = [];
+  let stockUpdates = 0;
+  const pinHash = await hash('0042', 4);
+  const database = {
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    kotTempTran: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 0 }) },
+    paymentModes: { findMany: async () => [] },
+    complimentaryRules: { findMany: async () => [{
+      id: 1n, name: 'Birthday', reason: 'celebration', rule_type: 'item', product_id: 10n, max_quantity: 1,
+    }] },
+    products: {
+      findMany: async () => [{ id: 10n, category_id: 5n, product_full_name: 'Coco cola' }],
+      updateMany: async () => ({ count: 1 }),
+    },
+    productControls: { findMany: async () => [] },
+    productVariants: {
+      findMany: async () => [{ id: 20n, product_id: 10n, pack_size: '250 ml' }],
+      updateMany: async () => { stockUpdates++; return { count: 1 }; },
+      aggregate: async () => ({ _sum: { variant_qty: 9 } }),
+    },
+    platformSettings: { findUnique: async () => ({ setting_value: pinHash }) },
+    kotBillMast: { findFirst: async () => null, create: async () => ({ id: 1n }) },
+    kotBillTran: { createMany: async ({ data }: { data: Array<Record<string, unknown>> }) => { billed = data; } },
+    audits: { create: async () => ({}) },
+  };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
+  const preview = await service.execute('getKotComplimentary', account, { billType: 2 }) as Array<{ items: Array<{ variantId: number }> }>;
+  assert.equal(preview[0]?.items[0]?.variantId, 20);
+  const complimentary = { ruleId: 1, variantId: 20, quantity: 1 };
+  await assert.rejects(service.execute('getKotComplimentary', account, { billType: 2, complimentary }), /Invalid complimentary PIN/);
+  const approved = await service.execute('getKotComplimentary', account, { billType: 2, complimentary: { ...complimentary, pin: '0042' } }) as { addedItem: { name: string }; amount: number };
+  assert.equal(approved.addedItem.name, 'Coco cola');
+  assert.equal(approved.amount, 0);
+  await service.execute('saveTakeawayBill', account, { billType: 2, totalAmount: 0, payment: [], complimentary: { ...complimentary, pin: '0042' } });
+  assert.equal(billed[0]?.product_id, 10n);
+  assert.equal(billed[0]?.price, 0);
+  assert.equal(stockUpdates, 1);
+});
+
+test('table checkout rejects a different session and catches a KOT added after loading the draft', async () => {
+  const draft = { table_session_id: 1n, product_id: 10n, variant_id: 20n, qty: 1, price: 100 };
+  const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    kotTempTran: { findMany: async () => [draft] },
+    tableSessions: { findFirst: async ({ where }: { where: { id: bigint } }) => ({ id: where.id }) },
+    kotMast: { findMany: async () => [{ id: 1n }, { id: 2n }] },
+    kotTran: { findMany: async () => [draft, { ...draft, variant_id: 21n }] },
+  };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
+  const payment = [{ paymentModeId: 1, amount: 100 }];
+  await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 2, totalAmount: 100, payment }), /different table session/);
+  await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 1, totalAmount: 100, payment }), /Bill items changed/);
+  await assert.rejects(service.execute('saveTakeawayBill', account, { billType: 2, totalAmount: 100, payment }), /belong to a table session/);
+});
+
+test('takeaway quantity removal only deletes the signed-in user’s direct item', async () => {
+  let removed: Record<string, unknown> | undefined;
+  const database = { kotTempTran: { deleteMany: async ({ where }: { where: Record<string, unknown> }) => {
+    removed = where;
+    return { count: 1 };
+  } } };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
+  const input = { productId: 1, variantId: 2, billType: 2, qty: 0 };
+  await assert.rejects(service.execute('addDirectBillItem', account, input), /Invalid KOT request/);
+  assert.deepEqual(await service.execute('addDirectBillItem', account, { ...input, replaceQuantity: true }), { deleted: 1 });
+  assert.deepEqual(removed, { client_id: 7n, user_id: 3n, table_session_id: null, product_id: 1n, variant_id: 2n });
+});
+
+test('checkout saves both KOT rounds as one paid bill and leaves table release to the occupancy workflow', async () => {
+  const lines = [100, 75].map((price, index) => ({
+    table_session_id: 1n, product_id: BigInt(10 + index), variant_id: BigInt(20 + index),
+    qty: 1, price, amount: price, discount_amount: 0, gst_amount: price * 0.05,
+  }));
+  let sessionOpen = true;
+  let billSaves = 0;
+  let header: Record<string, unknown> | undefined;
+  let savedLines: Record<string, unknown>[] = [];
+  let savedPayments: Record<string, unknown>[] = [];
+  let closedSession: Record<string, unknown> | undefined;
+  const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    kotTempTran: { findMany: async () => lines, deleteMany: async () => ({ count: 2 }) },
+    tableSessions: {
+      findFirst: async () => sessionOpen ? { id: 1n, table_id: 5n, customer_id: 12n, waiter_id: 10n } : null,
+      update: async ({ data }: { data: Record<string, unknown> }) => { closedSession = data; },
+    },
+    customers: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.deepEqual(where, { id: 12n, client_id: account.client.id, status: 1, trash: 0 });
+      return { id: 12n, customer_name: 'Asha' };
+    } },
+    tables: { update: async () => { assert.fail('Checkout should not change the table master.'); } },
+    kotMast: { findMany: async () => [{ id: 1n }, { id: 2n }], updateMany: async () => ({ count: 2 }) },
+    kotTran: { findMany: async () => lines },
+    paymentModes: { findMany: async ({ where }: { where: { id: { in: bigint[] } } }) => where.id.in.map(id => ({ id })) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+    kotBillMast: {
+      findFirst: async () => ({ bill_no: '8' }),
+      create: async ({ data }: { data: Record<string, unknown> }) => { billSaves++; header = data; return { id: 9n }; },
+    },
+    kotBillTran: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => { savedLines = data; } },
+    kotBillPayments: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => { savedPayments = data; } },
+    productVariants: { updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 9 } }) },
+    products: {
+      updateMany: async () => ({ count: 1 }),
+      findMany: async () => lines.map(row => ({ id: row.product_id, category_id: 5n })),
+    },
+    complimentaryRules: { findMany: async () => [{
+      id: 1n, name: 'Birthday', reason: 'celebration', rule_type: 'bill', max_bill_value: null,
+    }] },
+    audits: { create: async () => ({}) },
+  };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
+  const result = await service.execute('saveTableBill', account, {
+    tableSessionId: 1, totalAmount: 183.75, payment: [{ paymentModeId: 1, amount: 100 }, { paymentModeId: 2, amount: 83.75 }],
+  });
+  assert.equal((result as { billNumber: string }).billNumber, '9');
+  assert.equal(header?.table_session_id, 1n);
+  assert.equal(header?.customer_id, 12n);
+  assert.equal(header?.waiter_id, 10n);
+  assert.deepEqual(savedLines.map(line => line.bill_no), ['9', '9']);
+  assert.deepEqual(savedPayments.map(payment => payment.amount), [100, 83.75]);
+  assert.equal(closedSession?.session_status, 2);
+  assert.ok(closedSession?.checkout_time instanceof Date);
+  assert.equal(closedSession?.bill_no, '9');
+  assert.ok(closedSession?.dining_policy);
+  assert.equal(closedSession?.departed_at, undefined);
+  assert.equal(closedSession?.cleaned_at, undefined);
+  savedPayments = [];
+  await assert.rejects(service.execute('saveTableBill', account, {
+    tableSessionId: 1, totalAmount: 0, payment: [], complimentary: { ruleId: 9 },
+  }), /no longer applicable/);
+  const comped = await service.execute('saveTableBill', account, {
+    tableSessionId: 1, totalAmount: 0, payment: [], complimentary: { ruleId: 1 },
+  });
+  assert.equal((comped as { total: number }).total, 0);
+  assert.equal(header?.grand_total, 0);
+  assert.deepEqual(savedPayments, []);
+  sessionOpen = false;
+  await assert.rejects(service.execute("saveTableBill", account, {
+    tableSessionId: 1, totalAmount: 183.75, payment: [{ paymentModeId: 1, amount: 183.75 }],
+  }), /Table session not found/);
+  assert.equal(billSaves, 2);
+});
+
+test('bill discount allocates exact cents and recalculates GST on the discounted amount', async () => {
+  const changes: Array<{ id: bigint; discount_amount: number; gst_amount: number }> = [];
+  const rows = [1n, 2n, 3n].map(id => ({ id, product_id: id, amount: 10, gst_percentage: 5 }));
+  rows.push({ id: 4n, product_id: 4n, amount: 10, gst_percentage: 5 });
+  const persisted = new Map<bigint, Record<string, unknown>>();
+  const database = {
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    kotTempTran: {
+      findMany: async ({ where }: { where: { table_session_id?: bigint } }) => {
+        if (where.table_session_id !== undefined) assert.equal(where.table_session_id, 9n);
+        return rows.map(row => ({ ...row, ...persisted.get(row.id) }));
+      },
+      update: async ({ where, data }: { where: { id: bigint }; data: Omit<typeof changes[number], 'id'> }) => {
+        changes.push({ id: where.id, ...data });
+        persisted.set(where.id, data);
+      },
+    },
+    productControls: { findMany: async () => [1n, 2n, 3n].map(product_id => ({ product_id })) },
+    clientUsers: { findFirst: async () => ({ max_discount_percentage: 20, is_admin: 0 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+  };
+  const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
+  assert.deepEqual(await store.execute('applyBillDiscount', account, { discountAmount: 1 }), { discount: 1 });
+  assert.deepEqual(changes.map(row => row.discount_amount), [0.33, 0.34, 0.33]);
+  assert.equal(changes[1]?.gst_amount, 0.48);
+  changes.length = 0;
+  persisted.clear();
+  const service = new KotAdvancedService(store, new Auth());
+  await assert.rejects(service.execute('applyKotItemDiscount', account, { tableSessionId: 9, discountPercentage: 10 }), /Invalid KOT request/);
+  assert.equal(changes.length, 0);
+  for (const operation of ['applyBillDiscount', 'applyKotItemDiscount'] as const) {
+    assert.deepEqual(await service.execute(operation, account, { lineId: 2, tableSessionId: 9, discountPercentage: 10 }), { discount: 1 });
+    assert.deepEqual(changes.map(row => [row.id, row.discount_amount, row.gst_amount]), [[2n, 1, 0.45]]);
+    changes.length = 0;
+  }
+  await assert.rejects(store.execute('applyBillDiscount', account, { lineId: 4, tableSessionId: 9, discountAmount: 1 }), /not applicable for this item/);
+  await assert.rejects(store.execute('applyBillDiscount', account, { lineId: 2, tableSessionId: 9, discountAmount: 3 }), /maximum allowed user discount/);
+  await service.execute('applyBillDiscount', account, { tableSessionId: 9, discountPercentage: 10 });
+  assert.deepEqual(changes.map(row => [row.id, row.discount_amount, row.gst_amount]), [[1n, 1, 0.45], [2n, 1.9, 0.41], [3n, 1, 0.45]]);
+  changes.length = 0;
+  assert.deepEqual(await store.execute('applyBillDiscount', account, { lineId: 2, tableSessionId: 9, discountPercentage: 0 }), { discount: 0 });
+  assert.equal(persisted.get(2n)?.discount_amount, 1);
+  await service.execute('applyKotItemDiscount', account, { lineId: 2, tableSessionId: 9, discountPercentage: 10 });
+  assert.equal(persisted.get(2n)?.discount_amount, 1.9);
+  await service.execute('applyBillDiscount', account, { tableSessionId: 9, discountPercentage: 0 });
+  assert.deepEqual([...persisted.values()].map(row => row.discount_amount), [1, 0, 0, 0]);
+});
+
+test('KDS item updates persist ticket status for table history', async () => {
+  const items = [{ id: 2n, item_status: 1 }, { id: 3n, item_status: 1 }];
+  let ticketStatus = 1;
+  const database = {
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    kotMast: {
+      findFirst: async () => ({ id: 1n }),
+      update: async ({ data }: { data: { kot_status: number } }) => { ticketStatus = data.kot_status; },
+    },
+    kotTran: {
+      findFirst: async ({ where }: { where: { id: bigint } }) => items.find(item => item.id === where.id),
+      findMany: async () => items,
+      update: async ({ where, data }: { where: { id: bigint }; data: { item_status: number } }) => {
+        items.find(item => item.id === where.id)!.item_status = data.item_status;
+      },
+    },
+  };
+  const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
+  const update = (operation: AdvancedKotOperation, kotTranId: number) => store.execute(operation, account, { kotId: 1, kotTranId });
+  await update('updateKotItemPreparing', 2);
+  await update('updateKotItemReady', 2);
+  assert.equal(ticketStatus, 2);
+  await update('cancelKotItem', 3);
+  assert.equal(ticketStatus, 3);
+  await update('updateKotItemServed', 2);
+  assert.equal(ticketStatus, 4);
+  await update('updateKotItemServed', 2);
+  await assert.rejects(update('updateKotItemReady', 2), /status changed/);
+});
+
+test('a second KOT keeps the session, current waiter, canonical price, and kitchen note', async () => {
+  let lookupDate: Date | undefined;
+  let savedItem: Record<string, unknown> | undefined;
+  let sessionWaiterWrite: bigint | undefined;
+  const clientId = account.client.id;
+  const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    tableSessions: {
+      findFirst: async () => ({ id: 1n, table_id: 5n, waiter_id: 3n }),
+      updateMany: async ({ where, data }: { where: { id: bigint; client_id: bigint }; data: { waiter_id: bigint } }) => {
+        assert.deepEqual(where, { id: 1n, client_id: clientId });
+        sessionWaiterWrite = data.waiter_id;
+        return { count: 1 };
+      },
+    },
+    clientUsers: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.deepEqual(where, { id: 10n, client_id: clientId, status: 1, trash: 0 });
+      return { id: 10n, name: 'Mira', role_id: 2 };
+    } },
+    clientRoles: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.deepEqual(where, { id: 2n, client_id: clientId, status: 1, trash: 0 });
+      return { role_title: 'Waiter' };
+    } },
+    products: { findMany: async () => [{ id: 1n }] },
+    productVariants: { findMany: async () => [{ id: 2n, product_id: 1n, dine_in_price: 100 }] },
+    kotMast: {
+      findFirst: async ({ where }: { where: { kot_date: Date } }) => {
+        assert.ok(where.kot_date instanceof Date);
+        lookupDate = where.kot_date;
+        return { kot_no: '1' };
+      },
+      create: async ({ data }: { data: { kot_date: Date; kot_no: string; table_session_id: bigint; waiter_id: bigint } }) => {
+        assert.equal(data.kot_date.toISOString(), lookupDate?.toISOString());
+        assert.equal(data.kot_date.getUTCHours(), 0);
+        assert.equal(data.table_session_id, 1n);
+        assert.equal(data.waiter_id, 10n);
+        return { id: 9n, kot_no: data.kot_no };
+      },
+    },
+    kotTran: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => { savedItem = data[0]; } },
+  };
+  const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
+  const service = new KotAdvancedService(store, new Auth());
+  const result = await service.execute('addMoreItems', account, {
+    tableSessionId: 1, waiterId: 10,
+    items: [{ productId: 1, variantId: 2, qty: 2, price: 95, remarks: 'No sugar' }],
+  });
+  assert.deepEqual(result, { id: 9n, kotNumber: '2' });
+  assert.equal(sessionWaiterWrite, 10n);
+  assert.equal(savedItem?.kot_id, 9n);
+  assert.equal(savedItem?.price, 100);
+  assert.equal(savedItem?.amount, 200);
+  assert.equal(savedItem?.remarks, 'No sugar');
+});
+const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},applyKotItemDiscount:{lineId:2,tableSessionId:null,discountPercentage:10},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
+test('advanced KOT operations validate and enforce server permissions',async()=>{const store=new Store(),service=new KotAdvancedService(store,new Auth());for(const operation of advancedKotOperations)assert.deepEqual(await service.execute(operation,account,valid[operation]),{operation});assert.deepEqual(store.calls,advancedKotOperations)});
 test('advanced KOT rejects invalid inputs and missing grants',async()=>{const auth=new Auth(),service=new KotAdvancedService(new Store(),auth);await assert.rejects(()=>service.execute('addMoreItems',account,{tableSessionId:1,items:[]}),(e:ApiError)=>e.status===422);auth.permissions[0]!.edit=0;await assert.rejects(()=>service.execute('cancelKotItem',account,ids),(e:ApiError)=>e.status===403)});
-test('direct takeaway uses canonical takeaway price and tenant tax settings',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async(_x:unknown)=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:10,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.price,420);assert.equal(created?.amount,840);assert.equal(created?.gst_amount,42)});
-test('direct KOT billing permits unavailable stock when negative inventory is enabled',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:-3,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
-test('direct KOT billing rejects unavailable stock when negative inventory is disabled',async()=>{const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:0})},kotTempTran:{findFirst:async()=>null}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await assert.rejects(()=>store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2}),/Insufficient stock/)});
-test('direct KOT billing allows unavailable stock when billing settings are absent',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>null},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
+test('direct takeaway uses canonical takeaway price and tenant tax settings',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async(_x:unknown)=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:10,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.price,420);assert.equal(created?.amount,840);assert.equal(created?.gst_amount,42)});
+test('direct KOT billing permits unavailable stock when negative inventory is enabled',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:-3,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
+test('direct KOT billing rejects unavailable stock when negative inventory is disabled',async()=>{const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:0,allow_negative_inventory:0})},kotTempTran:{findFirst:async()=>null}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await assert.rejects(()=>store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2}),/Insufficient stock/)});
+test('direct KOT billing allows unavailable stock when billing settings are absent',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async()=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:0,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>null},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.qty,2)});
 
 test('cancelling a KOT bill returns its stock and resyncs product quantities',async()=>{
   const increments:Array<[bigint,number]>=[],qoh:Array<[bigint,number]>=[];let mode=1,isolation:unknown
@@ -20,10 +401,100 @@ test('cancelling a KOT bill returns its stock and resyncs product quantities',as
     productVariants:{updateMany:async({where,data}:{where:{id:bigint},data:{variant_qty:{increment:number}}})=>(increments.push([where.id,data.variant_qty.increment]),{count:1}),aggregate:async()=>({_sum:{variant_qty:12}})},
     products:{updateMany:async({where,data}:{where:{id:bigint},data:{qoh:number}})=>(qoh.push([where.id,data.qoh]),{count:1})},
   }
-  const store=new PrismaKotAdvancedStore(fake as unknown as PrismaClient)
+  const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient)
   assert.deepEqual(await store.execute('kotOveringBill',account,{billDate:'30-10-2026',billNo:'K7'}),{cancelled:true})
   assert.deepEqual(increments,[[2n,3],[4n,1]]);assert.deepEqual(qoh,[[1n,12]]);assert.equal(mode,5);assert.equal(isolation,'Serializable')
   // A second cancel finds no open bill, so stock is not returned twice.
   await assert.rejects(()=>store.execute('kotOveringBill',account,{billDate:'30-10-2026',billNo:'K7'}),/KOT bill not found/)
   assert.equal(increments.length,2)
 })
+
+test('POS Recall lists all suspended bills after the Retail-style empty search is normalized', async () => {
+  const { normalizeLegacyInput } = await import('../../../middlewares/http/legacy-input.ts');
+  const searches: unknown[] = [];
+  const service = new KotAdvancedService({
+    async execute(_operation, _account, payload) {
+      searches.push(payload.search);
+      return [{ suspendedNumber: 'K1' }];
+    },
+  }, new Auth());
+  for (const body of [{ searchStr: '' }, { search: '' }, { searchStr: 'K1' }, { searchStr: 9876543210 }]) {
+    assert.deepEqual(await service.execute('getKotSuspendedBills', account, normalizeLegacyInput(body)), [{ suspendedNumber: 'K1' }]);
+  }
+  assert.deepEqual(searches, [null, null, 'K1', '9876543210']);
+});
+
+test('POS checkout previews and saves the coupon with the bill, line discount and GST', async () => {
+  const rows = [{
+    id: 1n, product_id: 10n, variant_id: 20n, table_session_id: null,
+    amount: 200, price: 200, qty: 1, discount_amount: 0, gst_amount: 10, gst_percentage: 5,
+  }];
+  let active = true;
+  const masters: Array<Record<string, unknown>> = [];
+  let lines: Array<Record<string, unknown>> = [];
+  const database = {
+    $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    kotTempTran: { findMany: async () => rows, deleteMany: async () => ({ count: 1 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+    coupons: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.status, 1);
+      assert.equal(where.coupon_code, 'SAVE10');
+      return active ? { id: 5n, coupon_code: 'SAVE10', min_amount: 100, discount_percentage: 10 } : null;
+    } },
+    paymentModes: { findMany: async () => [{ id: 1n }] },
+    kotBillMast: { findFirst: async () => null, create: async ({ data }: { data: Record<string, unknown> }) => {
+      masters.push(data);
+      return { id: 1n };
+    } },
+    kotBillTran: { createMany: async ({ data }: { data: Array<Record<string, unknown>> }) => { lines = data; } },
+    kotBillPayments: { createMany: async () => ({}) },
+    productVariants: { updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 8 } }) },
+    products: { updateMany: async () => ({ count: 1 }) },
+    audits: { create: async () => ({}) },
+  };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient), new Auth());
+  const couponCode = 'SAVE10';
+  const eligible = [
+    { id: 5n, coupon_code: couponCode, coupon_name: 'Save 10%', min_amount: 100, discount_percentage: 10, discount_value: 0 },
+    { id: 6n, coupon_code: 'MIN500', coupon_name: 'Minimum 500', min_amount: 500, discount_percentage: 10, discount_value: 0 },
+  ];
+  Object.assign(database.coupons, {
+    count: async () => 1,
+    findMany: async ({ where }: { where: { client_id: bigint; status: number; min_amount: { lte: number }; from_date: { lte: Date }; to_date: { gte: Date } } }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.status, 1);
+      assert.equal(where.min_amount.lte, 200);
+      assert.deepEqual(where.from_date.lte, where.to_date.gte);
+      return eligible.filter(row => row.min_amount <= where.min_amount.lte);
+    },
+  });
+  assert.deepEqual(await service.execute('applyCoupon', account, { checkout: true, list: true, searchStr: null }), {
+    coupons: [{ id: 5, couponCode, couponName: 'Save 10%', minAmount: 100, discountPercentage: 10, discountValue: 0 }],
+    pagination: { lastPage: 1 },
+  });
+  assert.deepEqual(await service.execute('applyCoupon', account, { checkout: true, couponCode }), {
+    id: 5n, code: couponCode, discountAmount: 20, lines: [{ id: '1', discount: 20, tax: 9 }],
+  });
+  const save = () => service.execute('saveTakeawayBill', account, {
+    billType: 2, couponCode, totalAmount: 189, payment: [{ paymentModeId: 1, amount: 189 }],
+  });
+  active = false;
+  await assert.rejects(save(), /Coupon is not applicable/);
+  assert.equal(masters.length, 0);
+  active = true;
+  await save();
+  assert.equal(masters[0]?.coupon_id, 5n);
+  assert.equal(masters[0]?.discount, 20);
+  assert.equal(masters[0]?.tax, 9);
+  assert.equal(masters[0]?.grand_total, 189);
+  assert.equal(lines[0]?.discount_amount, 20);
+  assert.equal(lines[0]?.gst_amount, 9);
+});
+test('orders and bills stop once the business day is closed', async () => {
+  const closed = { dayCloseDetails: { findFirst: async () => ({ id: 1n }) } };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(closed as unknown as PrismaClient), new Auth());
+  const payment = [{ paymentModeId: 1, amount: 100 }];
+  await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 1, totalAmount: 100, payment }), (e: ApiError) => e.status === 409 && /Day is already closed/.test(e.message));
+  await assert.rejects(service.execute('addDirectBillItem', account, { productId: 1, variantId: 2, billType: 2, qty: 1 }), (e: ApiError) => e.status === 409);
+});

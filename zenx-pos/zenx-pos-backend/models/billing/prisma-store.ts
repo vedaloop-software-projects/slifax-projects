@@ -115,8 +115,11 @@ export class PrismaBillingStore implements BillingStore {
       return [{
         id: legacyId(row.id), productId: legacyId(row.product_id), variantId: legacyId(row.variant_id),
         productCode: product.product_code, productFullName: product.product_full_name, productShortName: product.product_short_name,
+        dietaryType: product.dietary_type ?? 'not_applicable',
+        addOns: Array.isArray(product.add_ons) ? product.add_ons : [],
         eanCode: variant.ean_code, hsnCode: product.hsn_code, qty: legacyDecimal(row.qty, 3), packSize: variant.pack_size, mrp: legacyDecimal(row.mrp, 2),
         salePrice: legacyDecimal(row.sale_price, 3), priceOverride: legacyDecimal(row.price_override, 3), costPrice: legacyDecimal(row.cost_price, 3),
+        dineInPrice: variant.dine_in_price ?? 0, takeAwayPrice: variant.take_away_price ?? 0, vipPrice: variant.vip_price ?? null,
         lineNum: row.line_num, discountPercentage: legacyDecimal(row.manual_discount_percentage, 2), discountAmount: legacyDecimal(row.manual_discount_value, 2),
         gstPercentage: legacyDecimal(row.gst_percentage, 2), gstAmount: legacyDecimal(row.gst_amount, 3), schemeType: row.scheme_type,
         freeProductId: legacyId(row.free_prod_id), freeVariantId: legacyId(row.free_variant_id), freeQty: legacyDecimal(row.free_qty, 3),
@@ -127,6 +130,8 @@ export class PrismaBillingStore implements BillingStore {
         allowWeighingScale: control?.allow_weighing_scale ?? 0, allowDecimals: control?.allow_decimals ?? 0,
         allowDiscount: control?.allow_discount ?? 0, allowPriceOverride: control?.allow_price_override ?? 0,
         kotRequired: control?.kot_required ?? 0, kit: control?.kit ?? 0,
+        dineInAvailable: control?.dine_in_available ?? 1, takeAwayAvailable: control?.take_away_available ?? 1,
+        isCombo: control?.is_combo ?? 0, isRawMaterial: control?.is_raw_material ?? 0,
         voidFlag: row.void_flag, billMode: row.bill_mode, smId: legacyId(row.sm_id), salesmanCode: salesman?.sm_code ?? null, salesmanName: salesman?.sm_name ?? null,
       }]
     })
@@ -182,7 +187,7 @@ export class PrismaBillingStore implements BillingStore {
 
   private async suspended(clientId: bigint, search?: string) {
     const rows = await this.prisma.suspendedItems.findMany({
-      where: { client_id: clientId, ...(search ? { OR: [{ suspended_number: { contains: search } }, { customer_name: { contains: search } }, { customer_mobile: { contains: search } }] } : {}) },
+      where: { client_id: clientId, NOT: { suspended_number: { startsWith: 'K' } }, ...(search ? { OR: [{ suspended_number: { contains: search } }, { customer_name: { contains: search } }, { customer_mobile: { contains: search } }] } : {}) },
       orderBy: [{ suspended_date: 'desc' }, { line_num: 'asc' }], take: 500,
     })
     const [products, variants] = await Promise.all([
@@ -688,7 +693,7 @@ export class PrismaBillingStore implements BillingStore {
         const rows = await transaction.tempBillTran.findMany({ where: { client_id: clientId, user_id: userId, bill_mode: 1 } }); if (!rows.length) throw new Error('No products available to suspend.')
         const now = new Date(), year = Number(businessParts(now).year)
         const yearStart = zonedTime(year, 1, 1), yearEnd = zonedTime(year + 1, 1, 1)
-        const last = await transaction.suspendedItems.findFirst({ where: { client_id: clientId, suspended_date: { gte: yearStart, lt: yearEnd } }, orderBy: { id: 'desc' } })
+        const last = await transaction.suspendedItems.findFirst({ where: { client_id: clientId, suspended_number: { startsWith: `${year}_${clientId}_` }, suspended_date: { gte: yearStart, lt: yearEnd } }, orderBy: { id: 'desc' } })
         const running = last ? Number(last.suspended_number.split('_')[2] ?? 0) + 1 : 1
         const suspendedNumber = `${year}_${clientId}_${running}`
         await transaction.suspendedItems.createMany({ data: rows.map(row => ({ client_id: clientId, user_id: userId, suspended_number: suspendedNumber, suspended_date: now, line_num: row.line_num, product_id: row.product_id, variant_id: row.variant_id, qty: row.qty, void_flag: row.void_flag, sm_id: row.sm_id, customer_name: typeof payload.customerName === 'string' ? payload.customerName : null, customer_mobile: typeof payload.customerMobile === 'string' ? payload.customerMobile : null, created_at: now, updated_at: now })) })
@@ -697,7 +702,7 @@ export class PrismaBillingStore implements BillingStore {
       case 'getProductDetails': return this.productDetails(clientId, bigint(payload.productId), bigint(payload.variantId))
       case 'getSuspendedItems': return this.suspended(clientId, payload.searchStr ? string(payload.searchStr) : undefined)
       case 'resumeSuspendedBill': return this.prisma.$transaction(async transaction => {
-        const suspended = await transaction.suspendedItems.findMany({ where: { client_id: clientId, suspended_number: string(payload.suspendedNumber) }, orderBy: { line_num: 'asc' } }); if (!suspended.length) throw new Error('Suspended bill not found.')
+        const suspended = await transaction.suspendedItems.findMany({ where: { client_id: clientId, suspended_number: string(payload.suspendedNumber), NOT: { suspended_number: { startsWith: 'K' } } }, orderBy: { line_num: 'asc' } }); if (!suspended.length) throw new Error('Suspended bill not found.')
         if (await transaction.tempBillTran.count({ where: { client_id: clientId, user_id: userId, ...saleLines } })) throw new Error('Clear the current bill before resuming.')
         const variants = await transaction.productVariants.findMany({ where: { client_id: clientId, id: { in: suspended.flatMap(row => row.variant_id ? [row.variant_id] : []) }, status: 1, trash: 0 } }); const map = new Map(variants.map(v => [v.id, v])); if (variants.length !== suspended.length) throw new Error('A suspended product is unavailable.')
         const now = new Date(); await transaction.tempBillTran.createMany({ data: suspended.map(row => { const variant = map.get(row.variant_id!)!; return { client_id: clientId, user_id: userId, product_id: row.product_id, variant_id: row.variant_id, qty: row.qty, mrp: variant.mrp, sale_price: variant.sale_price, cost_price: variant.cost_price, line_num: row.line_num, void_flag: row.void_flag, sm_id: row.sm_id, created_at: now, updated_at: now } }) }); await transaction.suspendedItems.deleteMany({ where: { client_id: clientId, suspended_number: string(payload.suspendedNumber) } }); return { resumed: suspended.length }

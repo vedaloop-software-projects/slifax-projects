@@ -1,6 +1,1146 @@
-﻿import type{Prisma,PrismaClient}from'@prisma/client';import type{Account}from'../auth/contracts.ts';import type{KotItem,KotStore,ReservationInput}from'./contracts.ts';type Db=PrismaClient|Prisma.TransactionClient;const n=(v:unknown)=>Number(v),day=(d:Date)=>{const x=new Date(d);x.setUTCHours(0,0,0,0);return x},next=(d:Date)=>{const x=day(d);x.setUTCDate(x.getUTCDate()+1);return x},statusName=(x:number)=>['Unknown','Pending','Preparing','Ready','Served','Cancelled'][x]??'Unknown';
-export class PrismaKotStore implements KotStore{private readonly p:PrismaClient;constructor(p:PrismaClient){this.p=p}async categories(c:bigint,l:number){const rows=await this.p.categories.findMany({where:{client_id:c,status:1,trash:0},orderBy:{category_name:'asc'},take:l+1}),subs=await this.p.subCategories.findMany({where:{client_id:c,category_id:{in:rows.slice(0,l).map(x=>x.id)},status:1,trash:0},orderBy:{sub_category_name:'asc'}});return{rows:rows.slice(0,l).map(x=>({id:n(x.id),categoryCode:x.category_code,categoryName:x.category_name,printerPath:x.printer_path,subCategoryCount:subs.filter(y=>y.category_id===x.id).length,subCategories:subs.filter(y=>y.category_id===x.id).map(y=>({id:n(y.id),subCategoryCode:y.sub_category_code,subCategoryName:y.sub_category_name}))})),truncated:rows.length>l}}async products(c:bigint,f:{search?:string;categoryId?:bigint;subCategoryId?:bigint},l:number){const where:Prisma.ProductsWhereInput={client_id:c,status:1,trash:0,...(f.categoryId?{category_id:f.categoryId}:{}),...(f.subCategoryId?{sub_category_id:f.subCategoryId}:{}),...(f.search?{OR:[{product_full_name:{contains:f.search}},{product_short_name:{contains:f.search}},{product_code:{contains:f.search}}]}:{})},rows=await this.p.products.findMany({where,orderBy:{product_full_name:'asc'},take:l+1}),variants=await this.p.productVariants.findMany({where:{client_id:c,product_id:{in:rows.slice(0,l).map(x=>x.id)},status:1,trash:0},orderBy:{priority:'asc'}}),units=await this.p.unitTypes.findMany({where:{client_id:c,id:{in:rows.flatMap(x=>x.unit_type_id?[x.unit_type_id]:[])}}});return{rows:rows.slice(0,l).flatMap(x=>{const v=variants.find(y=>y.product_id===x.id);if(!v)return[];return[{productId:n(x.id),productCode:x.product_code,productFullName:x.product_full_name,productShortName:x.product_short_name,image:x.product_image,unitTypeId:x.unit_type_id?n(x.unit_type_id):null,unitTypeName:units.find(y=>y.id===x.unit_type_id)?.unit_type_name??null,variantId:n(v.id),packSize:v.pack_size,salePrice:n(v.sale_price),costPrice:n(v.cost_price),mrp:n(v.mrp),wholeSalePrice:n(v.whole_sale_price),dineInPrice:n(v.dine_in_price),takeAwayPrice:n(v.take_away_price)}]}),truncated:rows.length>l}}async variants(c:bigint,p:bigint,l:number){if(!await this.p.products.findFirst({where:{id:p,client_id:c,status:1,trash:0}}))return null;return(await this.p.productVariants.findMany({where:{client_id:c,product_id:p,status:1,trash:0},orderBy:{priority:'asc'},take:l})).map(v=>({variantId:n(v.id),packSize:v.pack_size,salePrice:n(v.sale_price),costPrice:n(v.cost_price),wholeSalePrice:n(v.whole_sale_price),dineInPrice:n(v.dine_in_price),takeAwayPrice:n(v.take_away_price),mrp:n(v.mrp),priority:v.priority}))}async layout(c:bigint,f:{floorId?:bigint;persons?:number;ac?:number;status?:number},l:number){let tables=await this.p.tables.findMany({where:{client_id:c,status:1,trash:0,...(f.floorId?{floor_id:f.floorId}:{}),...(f.persons?{capacity:{gte:f.persons}}:{}),...(f.ac?{ac_non_ac:f.ac}:{})},orderBy:{table_name:'asc'},take:l+1});const ids=tables.slice(0,l).map(x=>x.id),now=new Date(),[sessions,reservations,floors,types]=await Promise.all([this.p.tableSessions.findMany({where:{client_id:c,table_id:{in:ids},session_status:1,checkout_time:null}}),this.p.tableReservations.findMany({where:{client_id:c,table_id:{in:ids},reservation_status:1,reservation_time:{gte:now,lt:next(now)}}}),this.p.floors.findMany({where:{client_id:c,id:{in:tables.map(x=>x.floor_id)}}}),this.p.tableTypes.findMany({where:{client_id:c,id:{in:tables.map(x=>x.table_type_id)}}})]);const summary={occupied:0,reserved:0,available:0,maintenance:0},rows=tables.slice(0,l).map(t=>{const session=sessions.find(x=>x.table_id===t.id),reservation=reservations.filter(x=>x.table_id===t.id).sort((a,b)=>+a.reservation_time-+b.reservation_time)[0];let status=t.table_under_maintenance?4:session?1:reservation&&(+reservation.reservation_time-+now)<=30*60000?2:3;summary[status===1?'occupied':status===2?'reserved':status===3?'available':'maintenance']++;return{tableId:n(t.id),tableCode:t.table_code,tableName:t.table_name,capacity:t.capacity,acOrNonAc:t.ac_non_ac,floorId:n(t.floor_id),floorName:floors.find(x=>x.id===t.floor_id)?.floor_name??null,tableTypeId:n(t.table_type_id),tableType:types.find(x=>x.id===t.table_type_id)?.table_type??null,status,statusName:['','Occupied','Reserved','Available','Maintenance'][status],tableSessionId:session?n(session.id):null,reservationId:reservation?n(reservation.id):null}});return{rows:f.status?rows.filter((x:any)=>x.status===f.status):rows,summary,truncated:tables.length>l}}async table(c:bigint,id:bigint){const t=await this.p.tables.findFirst({where:{id,client_id:c,status:1,trash:0}});if(!t)return null;const[s,r]=await Promise.all([this.p.tableSessions.findFirst({where:{client_id:c,table_id:id,session_status:1,checkout_time:null}}),this.p.tableReservations.findFirst({where:{client_id:c,table_id:id,reservation_status:1,reservation_time:{gte:new Date()}},orderBy:{reservation_time:'asc'}})]);return{tableId:n(t.id),tableCode:t.table_code,tableName:t.table_name,capacity:t.capacity,acOrNonAc:t.ac_non_ac,maintenance:t.table_under_maintenance,session:s?{id:n(s.id),customerId:s.customer_id?n(s.customer_id):null}:null,nextReservation:r?{id:n(r.id),at:r.reservation_time}:null}}async tableReservations(c:bigint,id:bigint,d:Date,l:number){if(!await this.p.tables.findFirst({where:{id,client_id:c,status:1,trash:0}}))return null;return this.reservationRows(c,{table_id:id,reservation_time:{gte:day(d),lt:next(d)},reservation_status:1},l)}async availability(c:bigint,t:bigint,at:Date,duration:number,exclude?:bigint){if(!await this.p.tables.findFirst({where:{id:t,client_id:c,status:1,trash:0}}))return null;const rows=await this.p.tableReservations.findMany({where:{client_id:c,table_id:t,reservation_status:1,...(exclude?{id:{not:exclude}}:{}),reservation_time:{gte:day(at),lt:next(at)}}});const end=+at+duration*60000,conflict=rows.find(x=>+x.reservation_time<end&&+x.reservation_time+x.duration_minutes*60000>+at);return conflict?{available:false,conflict:{reservationId:n(conflict.id),reservedFrom:conflict.reservation_time,reservedTo:new Date(+conflict.reservation_time+conflict.duration_minutes*60000)}}:{available:true}}async customer(db:Db,c:bigint,name:string,mobile:string,user:bigint){let x=await db.customers.findFirst({where:{client_id:c,mobile,trash:0}});if(!x)x=await db.customers.create({data:{client_id:c,customer_name:name,mobile,status:1,trash:0,created_by:Number(user),updated_by:Number(user),created_at:new Date(),updated_at:new Date()}});return x}async createReservation(a:Account,i:ReservationInput){const t=await this.p.tables.findFirst({where:{id:i.tableId,client_id:a.client.id,status:1,trash:0}});if(!t)return'table_missing';if(t.capacity<i.persons)return'capacity';if(t.table_under_maintenance)return'maintenance';if(!(await this.availability(a.client.id,i.tableId,i.at,i.duration))?.available)return'conflict';await this.p.$transaction(async tx=>{const c=await this.customer(tx,a.client.id,i.customerName,i.customerMobile,a.user.id);await tx.tableReservations.create({data:{client_id:a.client.id,table_id:i.tableId,customer_id:c.id,no_of_persons:i.persons,reservation_time:i.at,duration_minutes:i.duration,remarks:i.remarks,reservation_status:1,created_by:a.user.id,updated_by:a.user.id,created_at:new Date(),updated_at:new Date()}})});return'created'}async reservationRows(c:bigint,where:Prisma.TableReservationsWhereInput,l:number){const rows=await this.p.tableReservations.findMany({where:{client_id:c,...where},orderBy:{reservation_time:'asc'},take:l+1}),[tables,customers]=await Promise.all([this.p.tables.findMany({where:{client_id:c,id:{in:rows.map(x=>x.table_id)}}}),this.p.customers.findMany({where:{client_id:c,id:{in:rows.flatMap(x=>x.customer_id?[x.customer_id]:[])}}})]);return rows.slice(0,l).map(x=>({reservationId:n(x.id),tableId:n(x.table_id),tableCode:tables.find(t=>t.id===x.table_id)?.table_code??null,tableName:tables.find(t=>t.id===x.table_id)?.table_name??null,customerId:x.customer_id?n(x.customer_id):null,customerName:customers.find(y=>y.id===x.customer_id)?.customer_name??null,customerMobile:customers.find(y=>y.id===x.customer_id)?.mobile??null,noOfPersons:x.no_of_persons,reservationTime:x.reservation_time,durationMinutes:x.duration_minutes,remarks:x.remarks,status:x.reservation_status}))}async listReservations(c:bigint,f:{search?:string;date?:Date;status?:number},l:number){let rows=await this.reservationRows(c,{reservation_status:f.status??{in:[1,4,5]},...(f.date?{reservation_time:{gte:day(f.date),lt:next(f.date)}}:{})},l+1);if(f.search){const s=f.search.toLowerCase();rows=rows.filter((x:any)=>String(x.customerName??'').toLowerCase().includes(s)||String(x.customerMobile??'').includes(s))}return{rows:rows.slice(0,l),truncated:rows.length>l}}async reservation(c:bigint,id:bigint){return(await this.reservationRows(c,{id},1))[0]??null}async updateReservation(a:Account,id:bigint,i:Omit<ReservationInput,'customerName'|'customerMobile'|'duration'>){const r=await this.p.tableReservations.findFirst({where:{id,client_id:a.client.id,reservation_status:1}});if(!r)return'missing';const t=await this.p.tables.findFirst({where:{id:i.tableId,client_id:a.client.id,status:1,trash:0}});if(!t)return'table_missing';if(t.capacity<i.persons)return'capacity';if(!(await this.availability(a.client.id,i.tableId,i.at,r.duration_minutes,id))?.available)return'conflict';await this.p.tableReservations.updateMany({where:{id,client_id:a.client.id,reservation_status:1},data:{table_id:i.tableId,no_of_persons:i.persons,reservation_time:i.at,remarks:i.remarks,updated_by:a.user.id,updated_at:new Date()}});return'updated'}async cancelReservation(a:Account,id:bigint,remarks:string|null){return(await this.p.tableReservations.updateMany({where:{id,client_id:a.client.id,reservation_status:1},data:{reservation_status:4,remarks,updated_by:a.user.id,updated_at:new Date()}})).count===1}async validItems(db:Db,c:bigint,items:KotItem[]){const ps=[...new Set(items.map(x=>x.productId))],vs=[...new Set(items.map(x=>x.variantId))],[products,variants]=await Promise.all([db.products.findMany({where:{client_id:c,id:{in:ps},status:1,trash:0}}),db.productVariants.findMany({where:{client_id:c,id:{in:vs},status:1,trash:0}})]);return products.length===ps.length&&variants.length===vs.length&&items.every(x=>variants.some(v=>v.id===x.variantId&&v.product_id===x.productId))}async startSession(a:Account,i:{reservationId?:bigint;tableId?:bigint;customerName?:string;customerMobile?:string;persons?:number;remarks:string|null;items:KotItem[]}){return this.p.$transaction(async tx=>{const reservation=i.reservationId?await tx.tableReservations.findFirst({where:{id:i.reservationId,client_id:a.client.id,reservation_status:1}}):null;if(i.reservationId&&!reservation)return'missing';const tableId=reservation?.table_id??i.tableId!;const t=await tx.tables.findFirst({where:{id:tableId,client_id:a.client.id,status:1,trash:0}});if(!t)return'table_missing';if(t.table_under_maintenance)return'maintenance';if((reservation?.no_of_persons??i.persons??0)>t.capacity)return'capacity';if(await tx.tableSessions.findFirst({where:{client_id:a.client.id,table_id:tableId,session_status:1,checkout_time:null}}))return'occupied';if(!await this.validItems(tx,a.client.id,i.items))return'product_missing';const customer=reservation?.customer_id?await tx.customers.findFirst({where:{id:reservation.customer_id,client_id:a.client.id}}):await this.customer(tx,a.client.id,i.customerName!,i.customerMobile!,a.user.id),now=new Date(),session=await tx.tableSessions.create({data:{client_id:a.client.id,table_id:tableId,waiter_id:a.user.id,customer_id:customer?.id??null,reservation_id:reservation?.id??null,session_status:1,checkin_time:now,created_by:a.user.id,updated_by:a.user.id,created_at:now,updated_at:now}}),last=await tx.kotMast.findFirst({where:{client_id:a.client.id,kot_date:day(now)},orderBy:{kot_no:'desc'}}),kot=await tx.kotMast.create({data:{client_id:a.client.id,kot_no:String(Number(last?.kot_no??0)+1),kot_date:day(now),table_session_id:session.id,table_id:tableId,waiter_id:a.user.id,kot_status:1,remarks:i.remarks,created_by:a.user.id,updated_by:a.user.id,created_at:now,updated_at:now}});for(const x of i.items){const variant=await tx.productVariants.findFirst({where:{id:x.variantId,product_id:x.productId,client_id:a.client.id,status:1,trash:0}}),price=Number(variant!.dine_in_price);await tx.kotTran.create({data:{client_id:a.client.id,kot_id:kot.id,product_id:x.productId,variant_id:x.variantId,qty:x.qty,price,amount:x.qty*price,item_status:1,remarks:x.remarks,created_at:now,updated_at:now}})}if(reservation)await tx.tableReservations.updateMany({where:{id:reservation.id,client_id:a.client.id},data:{reservation_status:5,updated_by:a.user.id,updated_at:now}});return'created'},{isolationLevel:'Serializable'})}async shift(a:Account,sid:bigint,to:bigint){const s=await this.p.tableSessions.findFirst({where:{id:sid,client_id:a.client.id,session_status:1,checkout_time:null}});if(!s)return'session_missing';const t=await this.p.tables.findFirst({where:{id:to,client_id:a.client.id,status:1,trash:0}});if(!t)return'table_missing';if(s.table_id===to)return'same';if(t.table_under_maintenance)return'maintenance';if(await this.p.tableSessions.findFirst({where:{client_id:a.client.id,table_id:to,session_status:1,checkout_time:null}}))return'occupied';const near=await this.p.tableReservations.findFirst({where:{client_id:a.client.id,table_id:to,reservation_status:1,reservation_time:{gte:new Date(),lte:new Date(Date.now()+30*60000)}}});if(near)return'reserved';await this.p.$transaction([this.p.tableSessions.updateMany({where:{id:sid,client_id:a.client.id},data:{table_id:to,updated_by:a.user.id,updated_at:new Date()}}),this.p.kotMast.updateMany({where:{client_id:a.client.id,table_session_id:sid,kot_status:{not:5}},data:{table_id:to,updated_by:a.user.id,updated_at:new Date()}})]);return'shifted'}async sessionData(c:bigint,sid:bigint,status?:number){const s=await this.p.tableSessions.findFirst({where:{id:sid,client_id:c,session_status:1,checkout_time:null}});if(!s)return null;const[kots,table,customer,waiter]=await Promise.all([this.p.kotMast.findMany({where:{client_id:c,table_session_id:sid,...(status?{kot_status:status}:{})},orderBy:{id:'asc'}}),this.p.tables.findFirst({where:{id:s.table_id,client_id:c}}),s.customer_id?this.p.customers.findFirst({where:{id:s.customer_id,client_id:c}}):null,s.waiter_id?this.p.clientUsers.findFirst({where:{id:s.waiter_id,client_id:c}}):null]),items=await this.p.kotTran.findMany({where:{client_id:c,kot_id:{in:kots.map(x=>x.id)}},orderBy:{id:'asc'}}),products=await this.p.products.findMany({where:{client_id:c,id:{in:items.map(x=>x.product_id)}}}),variants=await this.p.productVariants.findMany({where:{client_id:c,id:{in:items.map(x=>x.variant_id)}}});return{tableSessionId:n(s.id),tableId:n(s.table_id),tableName:table?.table_name??null,customerName:customer?.customer_name??null,customerMobile:customer?.mobile??null,waiterName:waiter?.name??null,kots:kots.map(k=>({kotId:n(k.id),kotNo:k.kot_no,kotStatus:k.kot_status,kotStatusName:statusName(k.kot_status),remarks:k.remarks,items:items.filter(x=>x.kot_id===k.id).map(x=>({kotTranId:n(x.id),productId:n(x.product_id),productFullName:products.find(p=>p.id===x.product_id)?.product_full_name??null,variantId:n(x.variant_id),packSize:variants.find(v=>v.id===x.variant_id)?.pack_size??null,qty:n(x.qty),price:n(x.price),amount:n(x.amount),itemStatus:x.item_status,itemStatusName:statusName(x.item_status),remarks:x.remarks}))}))}}async session(c:bigint,id:bigint){return this.sessionData(c,id)}async allSessions(c:bigint,status:number|undefined,l:number){const sessions=await this.p.tableSessions.findMany({where:{client_id:c,session_status:1,checkout_time:null},orderBy:{created_at:'asc'},take:l+1}),rows=[];for(const s of sessions.slice(0,l)){const x=await this.sessionData(c,s.id,status);if(x&&(x as any).kots.length)rows.push(x)}const [totalKots,pendingKots,preparingKots,readyKots,servedKots,cancelledKots]=await Promise.all([this.p.kotMast.count({where:{client_id:c}}),...([1,2,3,4,5] as const).map(kot_status=>this.p.kotMast.count({where:{client_id:c,kot_status}}))]),counts={totalKots,pendingKots,preparingKots,readyKots,servedKots,cancelledKots};return{rows,counts,truncated:sessions.length>l}}
+import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
+import { findActiveWaiter } from "./waiter.ts";
+import { lockDining, occupiedSessions } from "./dining-lock.ts";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { businessCalendarDay, businessDayRange } from "../system/business-time.ts";
+import type { Account } from "../auth/contracts.ts";
+import type { KotItem, KotStore, ReservationInput } from "./contracts.ts";
+type Db = PrismaClient | Prisma.TransactionClient;
+const n = (v: unknown) => Number(v),
+  statusName = (x: number) =>
+    ["Unknown", "Pending", "Preparing", "Ready", "Served", "Cancelled"][x] ??
+    "Unknown";
+export class PrismaKotStore implements KotStore {
+  private readonly p: PrismaClient;
+  constructor(p: PrismaClient) {
+    this.p = p;
+  }
+  async categories(c: bigint, l: number) {
+    const rows = await this.p.categories.findMany({
+        where: { client_id: c, status: 1, trash: 0 },
+        orderBy: { category_name: "asc" },
+        take: l + 1,
+      }),
+      subs = await this.p.subCategories.findMany({
+        where: {
+          client_id: c,
+          category_id: { in: rows.slice(0, l).map((x) => x.id) },
+          status: 1,
+          trash: 0,
+        },
+        orderBy: { sub_category_name: "asc" },
+      });
+    return {
+      rows: rows
+        .slice(0, l)
+        .map((x) => ({
+          id: n(x.id),
+          categoryCode: x.category_code,
+          categoryName: x.category_name,
+          printerPath: x.printer_path,
+          subCategoryCount: subs.filter((y) => y.category_id === x.id).length,
+          subCategories: subs
+            .filter((y) => y.category_id === x.id)
+            .map((y) => ({
+              id: n(y.id),
+              subCategoryCode: y.sub_category_code,
+              subCategoryName: y.sub_category_name,
+            })),
+        })),
+      truncated: rows.length > l,
+    };
+  }
+  async products(
+    c: bigint,
+    f: { search?: string; categoryId?: bigint; subCategoryId?: bigint },
+    l: number,
+  ) {
+    const where: Prisma.ProductsWhereInput = {
+        client_id: c,
+        status: 1,
+        trash: 0,
+        ...(f.categoryId ? { category_id: f.categoryId } : {}),
+        ...(f.subCategoryId ? { sub_category_id: f.subCategoryId } : {}),
+        ...(f.search
+          ? {
+              OR: [
+                { product_full_name: { contains: f.search } },
+                { product_short_name: { contains: f.search } },
+                { product_code: { contains: f.search } },
+              ],
+            }
+          : {}),
+      },
+      rows = await this.p.products.findMany({
+        where,
+        orderBy: { product_full_name: "asc" },
+        take: l + 1,
+      }),
+      variants = await this.p.productVariants.findMany({
+        where: {
+          client_id: c,
+          product_id: { in: rows.slice(0, l).map((x) => x.id) },
+          status: 1,
+          trash: 0,
+        },
+        orderBy: { priority: "asc" },
+      }),
+      units = await this.p.unitTypes.findMany({
+        where: {
+          client_id: c,
+          id: {
+            in: rows.flatMap((x) => (x.unit_type_id ? [x.unit_type_id] : [])),
+          },
+        },
+      });
+    const variantsByProduct = new Map<bigint, typeof variants>();
+    for (const variant of variants) {
+      const group = variantsByProduct.get(variant.product_id);
+      if (group) group.push(variant);
+      else variantsByProduct.set(variant.product_id, [variant]);
+    }
+    return {
+      rows: rows.slice(0, l).flatMap((x) => {
+        const productVariants = variantsByProduct.get(x.id) ?? [];
+        const [v] = productVariants;
+        if (!v) return [];
+        return [
+          {
+            productId: n(x.id),
+            productCode: x.product_code,
+            productFullName: x.product_full_name,
+            productShortName: x.product_short_name,
+            dietaryType: x.dietary_type ?? "not_applicable",
+            image: x.product_image,
+            unitTypeId: x.unit_type_id ? n(x.unit_type_id) : null,
+            unitTypeName:
+              units.find((y) => y.id === x.unit_type_id)?.unit_type_name ??
+              null,
+            variantId: n(v.id),
+            packSize: v.pack_size,
+            salePrice: n(v.sale_price),
+            costPrice: n(v.cost_price),
+            mrp: n(v.mrp),
+            wholeSalePrice: n(v.whole_sale_price),
+            dineInPrice: n(v.dine_in_price),
+            takeAwayPrice: n(v.take_away_price),
+            variants: productVariants.map((variant) => ({
+              variantId: n(variant.id),
+              packSize: variant.pack_size,
+              salePrice: n(variant.sale_price),
+              dineInPrice: n(variant.dine_in_price),
+              takeAwayPrice: n(variant.take_away_price),
+            })),
+          },
+        ];
+      }),
+      truncated: rows.length > l,
+    };
+  }
+  async variants(c: bigint, p: bigint, l: number) {
+    if (
+      !(await this.p.products.findFirst({
+        where: { id: p, client_id: c, status: 1, trash: 0 },
+      }))
+    )
+      return null;
+    return (
+      await this.p.productVariants.findMany({
+        where: { client_id: c, product_id: p, status: 1, trash: 0 },
+        orderBy: { priority: "asc" },
+        take: l,
+      })
+    ).map((v) => ({
+      variantId: n(v.id),
+      packSize: v.pack_size,
+      salePrice: n(v.sale_price),
+      costPrice: n(v.cost_price),
+      wholeSalePrice: n(v.whole_sale_price),
+      dineInPrice: n(v.dine_in_price),
+      takeAwayPrice: n(v.take_away_price),
+      mrp: n(v.mrp),
+      priority: v.priority,
+    }));
+  }
+  async layout(
+    c: bigint,
+    f: { floorId?: bigint; persons?: number; ac?: number; status?: number },
+    l: number,
+  ) {
+    await this.releaseNoShows(c);
+    const tables = await this.p.tables.findMany({
+      where: {
+        client_id: c,
+        status: 1,
+        trash: 0,
+        ...(f.floorId ? { floor_id: f.floorId } : {}),
+        ...(f.persons ? { capacity: { gte: f.persons } } : {}),
+        ...(f.ac ? { ac_non_ac: f.ac } : {}),
+      },
+      orderBy: { table_name: "asc" },
+      take: l + 1,
+    });
+    const ids = tables.slice(0, l).map((x) => x.id),
+      now = new Date(),
+      [sessions, reservations, floors, types] = await Promise.all([
+        this.p.tableSessions.findMany({
+          where: {
+            client_id: c,
+            table_id: { in: ids },
+            ...occupiedSessions(),
+          },
+        }),
+        this.pendingReservations(this.p, c, ids),
+        this.p.floors.findMany({
+          where: { client_id: c, id: { in: tables.map((x) => x.floor_id) } },
+        }),
+        this.p.tableTypes.findMany({
+          where: {
+            client_id: c,
+            id: { in: tables.map((x) => x.table_type_id) },
+          },
+        }),
+      ]);
+    const walkInPolicy = await readDiningPolicy(this.p, c);
+    const summary = { occupied: 0, reserved: 0, available: 0, maintenance: 0 },
+      rows = tables.slice(0, l).map((t) => {
+        const session = sessions.find((x) => x.table_id === t.id),
+          reservation = reservations
+            .filter((x) => x.table_id === t.id && this.reservationIsPending(x, now))
+            .sort((a, b) => +a.reservation_time - +b.reservation_time)[0];
+        const timing = reservation ? this.reservationTiming(reservation, now) : null;
+        const occupancy = session ? this.occupancyState(session, now) : null;
+        const status = t.table_under_maintenance
+          ? 4
+          : session
+            ? 1
+            : timing?.holdActive
+              ? 2
+              : 3;
+        summary[
+          status === 1
+            ? "occupied"
+            : status === 2
+              ? "reserved"
+              : status === 3
+                ? "available"
+                : "maintenance"
+        ]++;
+        return {
+          tableId: n(t.id),
+          tableCode: t.table_code,
+          tableName: t.table_name,
+          capacity: t.capacity,
+          acOrNonAc: t.ac_non_ac,
+          floorId: n(t.floor_id),
+          floorName:
+            floors.find((x) => x.id === t.floor_id)?.floor_name ?? null,
+          tableTypeId: n(t.table_type_id),
+          tableType:
+            types.find((x) => x.id === t.table_type_id)?.table_type ?? null,
+          status,
+          statusName: ["", "Occupied", "Reserved", "Available", "Maintenance"][
+            status
+          ],
+          tableSessionId: session ? n(session.id) : null,
+          reservationId: timing?.holdActive ? timing.id : null,
+          nextReservation: timing,
+          occupancy,
+          reservationConflict: Boolean(occupancy && timing && (timing.holdActive || (occupancy.expectedAvailableAt && occupancy.expectedAvailableAt > timing.holdFrom))),
+          walkInAllowed: status === 3 && (!timing || addMinutes(now, walkInPolicy.diningMinutes + walkInPolicy.cleaningMinutes) <= timing.holdFrom),
+        };
+      });
+    return {
+      rows: f.status ? rows.filter((x: any) => x.status === f.status) : rows,
+      summary,
+      truncated: tables.length > l,
+    };
+  }
+  private reservationTiming(
+    row: Parameters<typeof reservationWindow>[0] & { id: bigint; arrived_at: Date | null; reservation_status: number },
+    now: Date,
+  ) {
+    const window = reservationWindow(row);
+    return {
+      id: n(row.id),
+      at: row.reservation_time,
+      arrivedAt: row.arrived_at,
+      holdFrom: window.holdFrom,
+      holdUntil: window.lateUntil,
+      holdActive: row.reservation_status === 1 && now >= window.holdFrom,
+      waiting: row.reservation_status === 1 && Boolean(row.arrived_at),
+      arrivalFrom: addMinutes(row.reservation_time, -window.policy.earlyArrivalMinutes),
+      checkInFrom: window.earlyFrom,
+      expectedAvailableAt: window.endsAt,
+    };
+  }
+
+  private occupancyState(
+    session: { checkin_time: Date | null; session_status: number; dining_policy: unknown; departed_at: Date | null },
+    now: Date,
+  ) {
+    const policy = bookingPolicy(session.dining_policy);
+    const expectedEnd = addMinutes(session.checkin_time ?? now, policy.diningMinutes);
+    const occupiedUntil = session.departed_at ?? (expectedEnd > now ? expectedEnd : now);
+    return {
+      state: session.departed_at ? "cleaning" : session.session_status === 2 ? "paid_occupied" : "dining",
+      departedAt: session.departed_at,
+      expectedAvailableAt: addMinutes(occupiedUntil, policy.cleaningMinutes),
+      overrun: !session.departed_at && now > expectedEnd,
+    };
+  }
+
+  async table(c: bigint, id: bigint) {
+    const t = await this.p.tables.findFirst({
+      where: { id, client_id: c, status: 1, trash: 0 },
+    });
+    if (!t) return null;
+    await this.releaseNoShows(c);
+    const now = new Date();
+    const [s, reservations] = await Promise.all([
+      this.p.tableSessions.findFirst({
+        where: {
+          client_id: c,
+          table_id: id,
+          ...occupiedSessions(),
+        },
+      }),
+      this.pendingReservations(this.p, c, [id]),
+    ]);
+    const next = reservations.find(row => this.reservationIsPending(row, now));
+    return {
+      tableId: n(t.id),
+      tableCode: t.table_code,
+      tableName: t.table_name,
+      capacity: t.capacity,
+      acOrNonAc: t.ac_non_ac,
+      maintenance: t.table_under_maintenance,
+      session: s
+        ? { id: n(s.id), customerId: s.customer_id ? n(s.customer_id) : null }
+        : null,
+      nextReservation: next ? this.reservationTiming(next, now) : null,
+      occupancy: s ? this.occupancyState(s, now) : null,
+    };
+  }
+  async tableReservations(c: bigint, id: bigint, d: Date, l: number) {
+    await this.releaseNoShows(c);
+    if (
+      !(await this.p.tables.findFirst({
+        where: { id, client_id: c, status: 1, trash: 0 },
+      }))
+    )
+      return null;
+    return this.reservationRows(
+      c,
+      {
+        table_id: id,
+        reservation_time: businessDayRange(d),
+        reservation_status: 1,
+      },
+      l,
+    );
+  }
+  async availability(
+    c: bigint,
+    t: bigint,
+    at: Date,
+    duration: number,
+    exclude?: bigint,
+  ) {
+    const table = await this.p.tables.findFirst({
+      where: { id: t, client_id: c, status: 1, trash: 0 },
+    });
+    if (!table) return null;
+    if (table.table_under_maintenance) return { available: false };
+    const allocation = await this.allocationPolicy(this.p, c, exclude);
+    return this.slotAvailability(this.p, c, t, at, duration ?? allocation.duration, exclude, allocation.policy);
+  }
+
+  private async overlappingReservations(
+    db: Db, clientId: bigint, tableIds: bigint[], at: Date, duration: number,
+    exclude?: bigint, policy?: DiningPolicy, holdUntil: Date | null = null,
+  ) {
+    if (!tableIds.length) return [];
+    const requested = reservationWindow({
+      reservation_time: at, duration_minutes: duration, dining_policy: policy, hold_until: holdUntil,
+    });
+    const end = policy ? requested.endsAt : addMinutes(at, duration);
+    const rows = await db.tableReservations.findMany({
+      where: {
+        client_id: clientId,
+        table_id: { in: tableIds },
+        reservation_status: { in: [1, 5] },
+        ...(exclude ? { id: { not: exclude } } : {}),
+        reservation_time: { lt: policy ? addMinutes(end, 1440) : end },
+      },
+      orderBy: { reservation_time: "asc" },
+    });
+    const now = new Date();
+    const overlaps = rows.filter(row => {
+      const window = reservationWindow(row);
+      if (row.reservation_status === 1 && !row.arrived_at && window.policy.autoReleaseNoShow && now > window.lateUntil)
+        return false;
+      // Older bookings retain their original allocation interval.
+      return row.dining_policy && policy
+        ? windowsOverlap(requested.holdFrom, end, window.holdFrom, window.endsAt)
+        : windowsOverlap(at, addMinutes(at, duration), row.reservation_time, addMinutes(row.reservation_time, row.duration_minutes));
+    });
+    const completed = await this.completedReservations(clientId, overlaps
+      .filter(row => row.reservation_status === 5).map(row => row.id), db);
+    return overlaps.filter(row => !completed.has(row.id));
+  }
+
+  private async allocationPolicy(db: Db, c: bigint, exclude?: bigint) {
+    const booking = exclude ? await db.tableReservations.findFirst({ where: { id: exclude, client_id: c } }) : null;
+    const policy = booking ? bookingPolicy(booking.dining_policy) : await readDiningPolicy(db, c);
+    return { policy, duration: booking?.duration_minutes ?? policy.diningMinutes };
+  }
+
+  async availableReservationTables(c: bigint, at: Date, duration: number | undefined, persons: number, exclude?: bigint) {
+    const tables = await this.p.tables.findMany({
+      where: { client_id: c, status: 1, trash: 0, table_under_maintenance: 0, capacity: { gte: persons } },
+      orderBy: [{ capacity: "asc" }, { id: "asc" }],
+    });
+    const [floors, types] = await Promise.all([
+      this.p.floors.findMany({ where: { client_id: c, id: { in: tables.map(table => table.floor_id) }, status: 1, trash: 0 } }),
+      this.p.tableTypes.findMany({ where: { client_id: c, id: { in: tables.map(table => table.table_type_id) } } }),
+    ]);
+    const namesByFloor = new Map(floors.map(floor => [floor.id, floor.floor_name]));
+    const namesByType = new Map(types.map(type => [type.id, type.table_type]));
+    const allocation = await this.allocationPolicy(this.p, c, exclude);
+    const tableIds = tables.map(table => table.id);
+    const [conflicts, occupied] = await Promise.all([
+      this.overlappingReservations(this.p, c, tableIds, at, duration ?? allocation.duration, exclude, allocation.policy),
+      this.occupancyConflicts(this.p, c, tableIds, at, allocation.policy),
+    ]);
+    const blocked = new Set([...conflicts, ...occupied].map(row => row.table_id));
+    return tables.filter(table => namesByFloor.has(table.floor_id) && !blocked.has(table.id)).map(table => ({
+      id: n(table.id), name: table.table_name, code: table.table_code, seats: table.capacity,
+      floorName: namesByFloor.get(table.floor_id), tableType: namesByType.get(table.table_type_id) ?? null,
+    }));
+  }
+
+  private async slotAvailability(db: Db, c: bigint, t: bigint, at: Date, duration: number, exclude?: bigint, policy?: DiningPolicy, holdUntil?: Date | null) {
+    const [conflict] = await this.overlappingReservations(db, c, [t], at, duration, exclude, policy, holdUntil);
+    const occupied = policy && !conflict ? await this.occupancyConflicts(db, c, [t], at, policy) : [];
+    return conflict
+      ? {
+          available: false,
+          conflict: {
+            reservationId: n(conflict.id),
+            reservedFrom: conflict.reservation_time,
+            reservedTo: new Date(
+              +conflict.reservation_time + conflict.duration_minutes * 60000,
+            ),
+          },
+        }
+      : { available: !occupied.length };
+  }
+
+  private async occupancyConflicts(db: Db, c: bigint, tables: bigint[], at: Date, policy: DiningPolicy) {
+    if (!tables.length) return [];
+    const now = new Date();
+    const hold = addMinutes(at, -policy.holdMinutes);
+    const occupied = await db.tableSessions.findMany({
+      where: { client_id: c, table_id: { in: tables }, ...occupiedSessions() },
+    });
+    return occupied.filter(session => {
+      const availableAt = this.occupancyState(session, now).expectedAvailableAt;
+      return hold <= now || hold < availableAt;
+    });
+  }
+  async customer(
+    db: Db,
+    c: bigint,
+    name: string,
+    mobile: string,
+    user: bigint,
+  ) {
+    let x = await db.customers.findFirst({
+      where: { client_id: c, mobile, trash: 0 },
+    });
+    if (!x)
+      x = await db.customers.create({
+        data: {
+          client_id: c,
+          customer_name: name,
+          mobile,
+          status: 1,
+          trash: 0,
+          created_by: Number(user),
+          updated_by: Number(user),
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      });
+    return x;
+  }
+  async createReservation(a: Account, i: ReservationInput) {
+    return this.p.$transaction(async (tx) => {
+      const clientId = a.client.id;
+      await lockDining(tx, clientId);
+      if (i.requestKey && await tx.tableReservations.findFirst({ where: { client_id: clientId, request_key: i.requestKey } }))
+        return "created";
+      const t = await tx.tables.findFirst({
+        where: { id: i.tableId, client_id: clientId, status: 1, trash: 0 },
+      });
+      if (!t) return "table_missing";
+      if (t.capacity < i.persons) return "capacity";
+      if (t.table_under_maintenance) return "maintenance";
+      const policy = await readDiningPolicy(tx, clientId);
+      const duration = i.duration ?? policy.diningMinutes;
+      if (!policy.enabled) return "disabled";
+      if (i.at <= new Date()) return "past";
+      if (!(await this.slotAvailability(tx, clientId, i.tableId, i.at, duration, undefined, policy)).available)
+        return "conflict";
+      const c = await this.customer(
+        tx,
+        a.client.id,
+        i.customerName,
+        i.customerMobile,
+        a.user.id,
+      );
+      await tx.tableReservations.create({
+        data: {
+          client_id: a.client.id,
+          table_id: i.tableId,
+          customer_id: c.id,
+          no_of_persons: i.persons,
+          reservation_time: i.at,
+          duration_minutes: duration,
+          dining_policy: policy,
+          request_key: i.requestKey ?? null,
+          remarks: i.remarks,
+          reservation_status: 1,
+          created_by: a.user.id,
+          updated_by: a.user.id,
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      });
+      return "created";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+  async reservationRows(
+    c: bigint,
+    where: Prisma.TableReservationsWhereInput,
+    l: number,
+    byId = false,
+  ) {
+    const rows = await this.p.tableReservations.findMany({
+        where: { client_id: c, ...where },
+        orderBy: byId ? { id: "asc" } : [{ reservation_time: "asc" }, { id: "asc" }],
+        take: l,
+      }),
+      [tables, customers, completed] = await Promise.all([
+        this.p.tables.findMany({
+          where: { client_id: c, id: { in: rows.map((x) => x.table_id) } },
+        }),
+        this.p.customers.findMany({
+          where: {
+            client_id: c,
+            id: {
+              in: rows.flatMap((x) => (x.customer_id ? [x.customer_id] : [])),
+            },
+          },
+        }),
+        this.completedReservations(c, rows.filter(row => row.reservation_status === 5).map(row => row.id)),
+      ]);
+    return rows
+      .slice(0, l)
+      .map((x) => ({
+        reservationId: n(x.id),
+        tableId: n(x.table_id),
+        tableCode: tables.find((t) => t.id === x.table_id)?.table_code ?? null,
+        tableName: tables.find((t) => t.id === x.table_id)?.table_name ?? null,
+        customerId: x.customer_id ? n(x.customer_id) : null,
+        customerName:
+          customers.find((y) => y.id === x.customer_id)?.customer_name ?? null,
+        customerMobile:
+          customers.find((y) => y.id === x.customer_id)?.mobile ?? null,
+        noOfPersons: x.no_of_persons,
+        reservationTime: x.reservation_time,
+        durationMinutes: x.duration_minutes,
+        ...this.reservationTiming(x, new Date()),
+        remarks: x.remarks,
+        status: x.reservation_status === 5 && completed.has(x.id) ? 3 : x.reservation_status,
+      }));
+  }
+  private async completedReservations(clientId: bigint, reservations?: bigint[], db: Db = this.p) {
+    if (reservations?.length === 0) return new Set<bigint>();
+    const sessions = await db.tableSessions.findMany({
+      where: {
+        client_id: clientId,
+        checkout_time: { not: null },
+        reservation_id: reservations ? { in: reservations } : { not: null },
+      },
+      select: { reservation_id: true },
+    });
+    return new Set(sessions.flatMap(session => session.reservation_id === null ? [] : [session.reservation_id]));
+  }
+
+  async listReservations(
+    c: bigint,
+    f: { search?: string; date?: Date; status?: number; afterId?: bigint },
+    l: number,
+  ) {
+    await this.releaseNoShows(c);
+    const completed = f.status === 3 || f.status === 5 ? [...await this.completedReservations(c)] : [];
+    const statusFilter = f.status === 3 ? { in: [3, 5] } : f.status ?? { in: [1, 2, 3, 4, 5] };
+    const rows = await this.reservationRows(c, {
+      reservation_status: statusFilter,
+      ...(f.date ? { reservation_time: businessDayRange(f.date) } : {}),
+      ...(f.afterId === undefined ? {} : { id: { gt: f.afterId } }),
+      AND: [
+        ...(f.status === 3 ? [{ OR: [{ reservation_status: 3 }, { id: { in: completed } }] }] : []),
+        ...(f.status === 5 ? [{ id: { notIn: completed } }] : []),
+      ],
+      ...(f.search ? {
+        rel_customer_id: { client_id: c, OR: [
+          { customer_name: { contains: f.search } },
+          { mobile: { contains: f.search } },
+        ] },
+      } : {}),
+    }, l + 1, f.afterId !== undefined);
+    return { rows: rows.slice(0, l), truncated: rows.length > l };
+  }
+  async reservation(c: bigint, id: bigint) {
+    await this.releaseNoShows(c);
+    return (await this.reservationRows(c, { id }, 1))[0] ?? null;
+  }
+  async updateReservation(
+    a: Account,
+    id: bigint,
+    i: Omit<ReservationInput, "customerName" | "customerMobile" | "duration">,
+  ) {
+    return this.p.$transaction(async (tx) => {
+      const clientId = a.client.id;
+      await lockDining(tx, clientId);
+      const where = { id, client_id: clientId, reservation_status: 1 };
+      const r = await tx.tableReservations.findFirst({ where });
+      if (!r) return "missing";
+      const t = await tx.tables.findFirst({
+        where: { id: i.tableId, client_id: clientId, status: 1, trash: 0 },
+      });
+      if (!t) return "table_missing";
+      if (t.capacity < i.persons) return "capacity";
+      if (t.table_under_maintenance) return "maintenance";
+      const rescheduled = +r.reservation_time !== +i.at;
+      if (rescheduled && i.at <= new Date()) return "past";
+      if (rescheduled || r.table_id !== i.tableId) {
+        const slot = await this.slotAvailability(tx, clientId, i.tableId, i.at, r.duration_minutes, id,
+          bookingPolicy(r.dining_policy), rescheduled ? null : r.hold_until);
+        if (!slot.available) return "conflict";
+      }
+      const result = await tx.tableReservations.updateMany({
+        where: { ...where, table_id: r.table_id, reservation_time: r.reservation_time },
+        data: {
+          table_id: i.tableId,
+          no_of_persons: i.persons,
+          reservation_time: i.at,
+          ...(rescheduled ? { arrived_at: null, hold_until: null } : {}),
+          remarks: i.remarks,
+          updated_by: a.user.id,
+          updated_at: new Date(),
+        },
+      });
+      return result.count === 1 ? "updated" : "conflict";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async markReservationNoShow(a: Account, id: bigint) {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const where = { id, client_id: a.client.id };
+      const row = await tx.tableReservations.findFirst({ where });
+      if (row?.reservation_status === 2) return true;
+      const now = new Date();
+      if (!row || row.reservation_status !== 1 || row.arrived_at || now <= reservationWindow(row).lateUntil)
+        return false;
+      await tx.tableReservations.update({
+        where: { id }, data: { reservation_status: 2, updated_by: a.user.id, updated_at: now },
+      });
+      return true;
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async cancelReservation(a: Account, id: bigint, remarks: string | null) {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const row = await tx.tableReservations.findFirst({ where: { id, client_id: a.client.id } });
+      if (row?.reservation_status === 4) return true;
+      if (row?.reservation_status !== 1) return false;
+      await tx.tableReservations.update({
+        where: { id },
+        data: { reservation_status: 4, remarks, updated_by: a.user.id, updated_at: new Date() },
+      });
+      return true;
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async validItems(db: Db, c: bigint, items: KotItem[]) {
+    const ps = [...new Set(items.map((x) => x.productId))],
+      vs = [...new Set(items.map((x) => x.variantId))],
+      [products, variants] = await Promise.all([
+        db.products.findMany({
+          where: { client_id: c, id: { in: ps }, status: 1, trash: 0 },
+        }),
+        db.productVariants.findMany({
+          where: { client_id: c, id: { in: vs }, status: 1, trash: 0 },
+        }),
+      ]);
+    return (
+      products.length === ps.length &&
+      variants.length === vs.length &&
+      items.every((x) =>
+        variants.some(
+          (v) => v.id === x.variantId && v.product_id === x.productId,
+        ),
+      )
+    );
+  }
+  private async pendingReservations(db: Db, clientId: bigint, tableIds?: bigint[]) {
+    return db.tableReservations.findMany({
+      where: { client_id: clientId, reservation_status: 1, ...(tableIds ? { table_id: { in: tableIds } } : {}) },
+      orderBy: [{ reservation_time: "asc" }, { id: "asc" }],
+    });
+  }
+
+  private noShowDue(row: Awaited<ReturnType<PrismaKotStore["pendingReservations"]>>[number], now: Date) {
+    const window = reservationWindow(row);
+    return window.policy.autoReleaseNoShow && !row.arrived_at && now > window.lateUntil;
+  }
+
+  private reservationIsPending(row: Awaited<ReturnType<PrismaKotStore["pendingReservations"]>>[number], now: Date) {
+    if (this.noShowDue(row, now)) return false;
+    // Historic bookings without a snapshot keep the original time-limited hold.
+    return Boolean(row.dining_policy || row.arrived_at || row.hold_until || now < addMinutes(row.reservation_time, row.duration_minutes));
+  }
+
+  private async releaseNoShows(clientId: bigint) {
+    const now = new Date();
+    const candidates = { client_id: clientId, reservation_status: 1, arrived_at: null, reservation_time: { lt: now } };
+    const rows = await this.p.tableReservations.findMany({ where: candidates });
+    if (!rows.some(row => this.noShowDue(row, now))) return;
+    await this.p.$transaction(async tx => {
+      await lockDining(tx, clientId);
+      const rows = await tx.tableReservations.findMany({ where: candidates });
+      const ids = rows.filter(row => this.noShowDue(row, now)).map(row => row.id);
+      if (ids.length) await tx.tableReservations.updateMany({
+        where: { client_id: clientId, id: { in: ids }, reservation_status: 1 },
+        data: { reservation_status: 2, updated_at: now },
+      });
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  private async seatingConflict(db: Db, clientId: bigint, tableId: bigint, now: Date, end: Date, ignore?: bigint) {
+    return (await this.pendingReservations(db, clientId, [tableId])).some(row => {
+      if (row.id === ignore || !this.reservationIsPending(row, now)) return false;
+      const window = reservationWindow(row);
+      // A prior unresolved hold remains actionable until staff resolves it.
+      return window.holdFrom < end;
+    });
+  }
+
+  async reservationArrival(a: Account, id: bigint) {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const row = await tx.tableReservations.findFirst({ where: { id, client_id: a.client.id } });
+      if (!row) return "missing";
+      if (row.reservation_status !== 1) return "conflict";
+      if (row.arrived_at) return "updated";
+      const now = new Date();
+      const window = reservationWindow(row);
+      if (now < addMinutes(row.reservation_time, -window.policy.earlyArrivalMinutes)) return "early";
+      if (now > window.lateUntil) return "late";
+      await tx.tableReservations.update({ where: { id }, data: { arrived_at: now, updated_by: a.user.id, updated_at: now } });
+      return "updated";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async extendReservationHold(a: Account, id: bigint, until: Date) {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const row = await tx.tableReservations.findFirst({ where: { id, client_id: a.client.id } });
+      if (!row) return "missing";
+      const now = new Date();
+      if (row.reservation_status !== 1 || this.noShowDue(row, now)) return "conflict";
+      if (row.hold_until && +row.hold_until === +until) return "updated";
+      const window = reservationWindow(row);
+      if (until <= now || until <= window.lateUntil || until > addMinutes(row.reservation_time, 1440)) return "conflict";
+      if (!(await this.slotAvailability(tx, a.client.id, row.table_id, row.reservation_time, row.duration_minutes, id, window.policy, until)).available)
+        return "conflict";
+      await tx.tableReservations.update({ where: { id }, data: { hold_until: until, updated_by: a.user.id, updated_at: now } });
+      return "updated";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async listWaiters(clientId: bigint, limit: number) {
+    const roles = await this.p.clientRoles.findMany({
+      where: { client_id: clientId, status: 1, trash: 0 },
+      select: { id: true, role_title: true },
+    });
+    const roleIds = roles.filter(role => role.role_title?.trim().toLowerCase() === "waiter").map(role => Number(role.id));
+    if (!roleIds.length) return { rows: [], truncated: false };
+    const waiters = await this.p.clientUsers.findMany({
+      where: { client_id: clientId, role_id: { in: roleIds }, status: 1, trash: 0 },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+      select: { id: true, name: true },
+      take: limit + 1,
+    });
+    return { rows: waiters.slice(0, limit).map(waiter => ({ id: n(waiter.id), name: waiter.name })), truncated: waiters.length > limit };
+  }
+
+  async assignWaiter(a: Account, sessionId: bigint, waiterId: bigint) {
+    return this.p.$transaction(async tx => {
+      const clientId = a.client.id;
+      await lockDining(tx, clientId);
+      const waiter = await findActiveWaiter(tx, clientId, waiterId);
+      if (!waiter) return "waiter_missing" as const;
+      const result = await tx.tableSessions.updateMany({
+        where: { id: sessionId, client_id: clientId, session_status: 1, checkout_time: null },
+        data: { waiter_id: waiter.id, updated_by: a.user.id, updated_at: new Date() },
+      });
+      return result.count ? "updated" as const : "session_missing" as const;
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async startSession(
+    a: Account,
+    i: {
+      reservationId?: bigint;
+      tableId?: bigint;
+      requestKey?: string;
+      arrivalConfirmed?: boolean;
+      waiterId?: bigint;
+      customerName?: string;
+      customerMobile?: string;
+      persons?: number;
+      remarks: string | null;
+      items: KotItem[];
+    },
+  ) {
+    // Replays are still readable after day close. Only new sessions obey the day-close guard.
+    const closed = await this.p.dayCloseDetails.findFirst({ where: { client_id: a.client.id, day_close_date: businessDayRange(new Date()) }, select: { id: true } });
+    if (closed) return "day_closed" as const;
+    return this.p.$transaction(
+      async (tx) => {
+        const clientId = a.client.id;
+        await lockDining(tx, clientId);
+        const reservation = i.reservationId
+          ? await tx.tableReservations.findFirst({ where: { id: i.reservationId, client_id: clientId } })
+          : null;
+        if (i.reservationId && !reservation) return "missing";
+        const tableId = reservation?.table_id ?? i.tableId!;
+        const previous = i.reservationId || i.requestKey
+          ? await tx.tableSessions.findFirst({
+              where: { client_id: clientId, ...(i.reservationId ? { reservation_id: i.reservationId } : { request_key: i.requestKey }) },
+              orderBy: { id: "asc" },
+            })
+          : null;
+        if (previous) {
+          if (!i.reservationId && previous.table_id !== tableId) return "conflict";
+          return this.sessionStartResult(previous, reservation);
+        }
+        if (await tx.dayCloseDetails.findFirst({ where: { client_id: clientId, day_close_date: businessDayRange(new Date()) }, select: { id: true } })) return "day_closed";
+        if (reservation && reservation.reservation_status !== 1) return "conflict";
+        const t = await tx.tables.findFirst({
+          where: { id: tableId, client_id: clientId, status: 1, trash: 0 },
+        });
+        if (!t) return "table_missing";
+        if (t.table_under_maintenance) return "maintenance";
+        const persons = reservation?.no_of_persons ?? i.persons ?? null;
+        if (persons && persons > t.capacity) return "capacity";
+        const now = new Date();
+        const policy = reservation ? bookingPolicy(reservation.dining_policy) : await readDiningPolicy(tx, clientId);
+        const duration = reservation?.duration_minutes ?? policy.diningMinutes;
+        if (reservation) {
+          const window = reservationWindow(reservation);
+          if (now < window.earlyFrom) return "early";
+          if (now > window.lateUntil && !reservation.arrived_at) return "late";
+          if (!reservation.arrived_at && i.arrivalConfirmed === false) return "arrival_required";
+        }
+        if (await tx.tableSessions.findFirst({
+          where: { client_id: clientId, table_id: tableId, ...occupiedSessions() },
+        })) return "occupied";
+        if (await this.seatingConflict(tx, clientId, tableId, now, addMinutes(now, duration + policy.cleaningMinutes), reservation?.id))
+          return "reserved";
+        if (i.items.length && !(await this.validItems(tx, clientId, i.items))) return "product_missing";
+        const waiter = i.waiterId ? await findActiveWaiter(tx, clientId, i.waiterId) : null;
+        if (i.waiterId && !waiter) return "waiter_missing";
+        const waiterId = waiter?.id ?? a.user.id;
+        if (reservation) {
+          await tx.tableReservations.update({
+            where: { id: reservation.id },
+            data: { reservation_status: 5, arrived_at: reservation.arrived_at ?? now, updated_by: a.user.id, updated_at: now },
+          });
+        }
+        const customer = reservation
+            ? reservation.customer_id && await tx.customers.findFirst({
+                where: { id: reservation.customer_id, client_id: clientId },
+              })
+            : i.customerName && i.customerMobile
+              ? await this.customer(tx, clientId, i.customerName, i.customerMobile, a.user.id)
+              : null,
+          session = await tx.tableSessions.create({
+            data: {
+              client_id: clientId,
+              table_id: tableId,
+              waiter_id: waiterId,
+              customer_id: customer ? customer.id : null,
+              reservation_id: reservation?.id ?? null,
+              session_status: 1,
+              checkin_time: now,
+              dining_policy: { ...policy, diningMinutes: duration },
+              guest_count: persons,
+              request_key: reservation ? null : i.requestKey ?? null,
+              created_by: a.user.id,
+              updated_by: a.user.id,
+              created_at: now,
+              updated_at: now,
+            },
+          });
+        if (i.items.length) {
+          const kotDate = businessCalendarDay(now);
+          const last = await tx.kotMast.findFirst({
+            where: { client_id: a.client.id, kot_date: kotDate },
+            orderBy: { id: "desc" },
+          }),
+          kot = await tx.kotMast.create({
+            data: {
+              client_id: a.client.id,
+              kot_no: String(Number(last?.kot_no ?? 0) + 1),
+              kot_date: kotDate,
+              table_session_id: session.id,
+              table_id: tableId,
+              waiter_id: waiterId,
+              kot_status: 1,
+              remarks: i.remarks,
+              created_by: a.user.id,
+              updated_by: a.user.id,
+              created_at: now,
+              updated_at: now,
+            },
+          });
+          for (const x of i.items) {
+            const variant = await tx.productVariants.findFirst({
+                where: {
+                  id: x.variantId,
+                  product_id: x.productId,
+                  client_id: a.client.id,
+                  status: 1,
+                  trash: 0,
+                },
+              }),
+              price = Number(variant!.dine_in_price);
+            await tx.kotTran.create({
+              data: {
+                client_id: a.client.id,
+                kot_id: kot.id,
+                product_id: x.productId,
+                variant_id: x.variantId,
+                qty: x.qty,
+                price,
+                amount: x.qty * price,
+                item_status: 1,
+                remarks: x.remarks,
+                created_at: now,
+                updated_at: now,
+              },
+            });
+          }
+        }
+        return this.sessionStartResult(session, reservation);
+      },
+      { isolationLevel: "ReadCommitted" },
+    );
+  }
+  async updateOccupancy(a: Account, id: bigint, action: "departed" | "cleaned") {
+    return this.p.$transaction(async tx => {
+      await lockDining(tx, a.client.id);
+      const session = await tx.tableSessions.findFirst({ where: { id, client_id: a.client.id } });
+      if (!session) return "session_missing";
+      if (session.session_status !== 2 || !session.checkout_time || !session.dining_policy)
+        return "invalid_occupancy";
+      if (action === "departed" ? session.departed_at : session.cleaned_at) return "updated";
+      if (action === "cleaned" && !session.departed_at) return "invalid_occupancy";
+      const now = new Date();
+      await tx.tableSessions.update({
+        where: { id },
+        data: {
+          ...(action === "departed" ? { departed_at: now } : { cleaned_at: now }),
+          updated_at: now,
+          updated_by: a.user.id,
+        },
+      });
+      return "updated";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  private sessionStartResult(
+    session: { id: bigint; table_id: bigint; customer_id: bigint | null; guest_count: number | null; session_status: number },
+    reservation: { id: bigint; no_of_persons: number; reservation_time: Date; duration_minutes: number } | null,
+  ) {
+    return {
+      tableSessionId: n(session.id),
+      tableId: n(session.table_id),
+      customerId: session.customer_id ? n(session.customer_id) : null,
+      noOfPersons: session.guest_count ?? reservation?.no_of_persons ?? null,
+      sessionStatus: session.session_status,
+      reservationId: reservation ? n(reservation.id) : null,
+      reservationTime: reservation?.reservation_time ?? null,
+      durationMinutes: reservation?.duration_minutes ?? null,
+    };
+  }
+
+  async shift(a: Account, sid: bigint, to: bigint) {
+    return this.p.$transaction(async tx => {
+      const clientId = a.client.id;
+      await lockDining(tx, clientId);
+      const session = await tx.tableSessions.findFirst({
+        where: { id: sid, client_id: clientId, session_status: 1, checkout_time: null },
+      });
+      if (!session) return "session_missing";
+      if (session.table_id === to) return "same";
+      const table = await tx.tables.findFirst({ where: { id: to, client_id: clientId, status: 1, trash: 0 } });
+      if (!table) return "table_missing";
+      if (table.table_under_maintenance) return "maintenance";
+      if (session.guest_count && session.guest_count > table.capacity) return "capacity";
+      if (await tx.tableSessions.findFirst({ where: { client_id: clientId, table_id: to, ...occupiedSessions() } }))
+        return "occupied";
+      const now = new Date();
+      const policy = bookingPolicy(session.dining_policy);
+      const expectedEnd = addMinutes(session.checkin_time ?? now, policy.diningMinutes);
+      const end = addMinutes(expectedEnd > now ? expectedEnd : now, policy.cleaningMinutes);
+      if (await this.seatingConflict(tx, clientId, to, now, end, session.reservation_id ?? undefined)) return "reserved";
+      await tx.tableSessions.update({ where: { id: sid }, data: { table_id: to, updated_by: a.user.id, updated_at: now } });
+      await tx.kotMast.updateMany({
+        where: { client_id: clientId, table_session_id: sid, kot_status: { not: 5 } },
+        data: { table_id: to, updated_by: a.user.id, updated_at: now },
+      });
+      if (session.reservation_id) await tx.tableReservations.updateMany({
+        where: { id: session.reservation_id, client_id: clientId, reservation_status: 5 },
+        data: { table_id: to, updated_by: a.user.id, updated_at: now },
+      });
+      return "shifted";
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  async sessionData(c: bigint, sid: bigint, status?: number) {
+    const s = await this.p.tableSessions.findFirst({
+      where: { id: sid, client_id: c, session_status: 1, checkout_time: null },
+    });
+    if (!s) return null;
+    const [kots, table, customer, waiter, reservation] = await Promise.all([
+        this.p.kotMast.findMany({
+          where: {
+            client_id: c,
+            table_session_id: sid,
+            ...(status ? { kot_status: status } : {}),
+          },
+          orderBy: { id: "asc" },
+        }),
+        this.p.tables.findFirst({ where: { id: s.table_id, client_id: c } }),
+        s.customer_id
+          ? this.p.customers.findFirst({
+              where: { id: s.customer_id, client_id: c },
+            })
+          : null,
+        s.waiter_id
+          ? this.p.clientUsers.findFirst({
+              where: { id: s.waiter_id, client_id: c },
+            })
+          : null,
+        s.reservation_id ? this.p.tableReservations.findFirst({
+          where: { id: s.reservation_id, client_id: c },
+          select: { id: true, no_of_persons: true, reservation_time: true },
+        }) : null,
+      ]),
+      items = await this.p.kotTran.findMany({
+        where: { client_id: c, kot_id: { in: kots.map((x) => x.id) } },
+        orderBy: { id: "asc" },
+      }),
+      products = await this.p.products.findMany({
+        where: { client_id: c, id: { in: items.map((x) => x.product_id) } },
+      }),
+      variants = await this.p.productVariants.findMany({
+        where: { client_id: c, id: { in: items.map((x) => x.variant_id) } },
+      });
+    return {
+      tableSessionId: n(s.id),
+      tableId: n(s.table_id),
+      tableName: table?.table_name ?? null,
+      customerId: s.customer_id == null ? null : n(s.customer_id),
+      customerName: customer?.customer_name ?? null,
+      customerMobile: customer?.mobile ?? null,
+      noOfPersons: s.guest_count ?? reservation?.no_of_persons ?? null,
+      reservationId: reservation ? n(reservation.id) : null,
+      reservationTime: reservation?.reservation_time ?? null,
+      waiterId: s.waiter_id == null ? null : n(s.waiter_id),
+      waiterName: waiter?.name ?? null,
+      kots: kots.map((k) => ({
+        kotId: n(k.id),
+        kotNo: k.kot_no,
+        kotStatus: k.kot_status,
+        kotStatusName: statusName(k.kot_status),
+        createdAt: k.created_at?.toISOString() ?? null,
+        remarks: k.remarks,
+        items: items
+          .filter((x) => x.kot_id === k.id)
+          .map((x) => ({
+            kotTranId: n(x.id),
+            productId: n(x.product_id),
+            productFullName:
+              products.find((p) => p.id === x.product_id)?.product_full_name ??
+              null,
+            variantId: n(x.variant_id),
+            packSize:
+              variants.find((v) => v.id === x.variant_id)?.pack_size ?? null,
+            qty: n(x.qty),
+            price: n(x.price),
+            amount: n(x.amount),
+            itemStatus: x.item_status,
+            itemStatusName: statusName(x.item_status),
+            remarks: x.remarks,
+          })),
+      })),
+    };
+  }
+  async session(c: bigint, id: bigint) {
+    return this.sessionData(c, id);
+  }
+  async allSessions(c: bigint, status: number | undefined, l: number) {
+    const sessions = await this.p.tableSessions.findMany({
+        where: { client_id: c, session_status: 1, checkout_time: null },
+        orderBy: { created_at: "asc" },
+        take: l + 1,
+      }),
+      rows = [];
+    for (const s of sessions.slice(0, l)) {
+      const x = await this.sessionData(c, s.id, status);
+      if (x && (x as any).kots.length) rows.push(x);
+    }
+    const [
+        totalKots,
+        pendingKots,
+        preparingKots,
+        readyKots,
+        servedKots,
+        cancelledKots,
+      ] = await Promise.all([
+        this.p.kotMast.count({ where: { client_id: c } }),
+        ...([1, 2, 3, 4, 5] as const).map((kot_status) =>
+          this.p.kotMast.count({ where: { client_id: c, kot_status } }),
+        ),
+      ]),
+      counts = {
+        totalKots,
+        pendingKots,
+        preparingKots,
+        readyKots,
+        servedKots,
+        cancelledKots,
+      };
+    return { rows, counts, truncated: sessions.length > l };
+  }
 }
-
-
-

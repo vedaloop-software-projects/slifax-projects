@@ -73,7 +73,7 @@ export default function ServicesPage() {
       </div>
     </section>
 
-    <section className="zx-svc-fit"><div className="zx-shell zx-svc-fit-inner"><span className="zx-svc-fit-icon"><CheckCheck size={27} aria-hidden /></span><div><h2>Start with your business. Build from there.</h2><p>Compare Standard and Premium, then request a quote around your requirements.</p></div><Link href="/pricing#comparison" className="zx-text-link">Compare plans<ArrowUpRight size={17} aria-hidden /></Link></div></section>
+    <section className="zx-svc-fit"><div className="zx-shell zx-svc-fit-inner"><span className="zx-svc-fit-icon"><CheckCheck size={27} aria-hidden /></span><div><h2>Start with your business. Build from there.</h2><p>Compare our plans and prices, then request a quote around your requirements.</p></div><Link href="/pricing#comparison" className="zx-text-link">Compare plans<ArrowUpRight size={17} aria-hidden /></Link></div></section>
     <MarketingClients />
     <MarketingCta eyebrow="YOUR NEXT WORKDAY, REIMAGINED" title={<>Your business has its rhythm.<br /><em>Let’s find your flow.</em></>} description="Tell us what you need. We’ll help you find your ZenxPOS setup." />
   </MarketingPage>

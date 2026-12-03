@@ -1,36 +1,1134 @@
-import type { PrismaClient } from '@prisma/client'
-import type { Account } from '../auth/contracts.ts'
-import { decrementVariantStock, incrementVariantStock, syncProductQoh } from '../inventory/stock-policy.ts'
-import type { AdvancedKotOperation, KotAdvancedStore } from './advanced-contracts.ts'
-import { businessDayRange, zonedTime } from '../system/business-time.ts'
+import { lockDining } from "./dining-lock.ts";
+import { defaultDiningPolicy } from "./dining-policy.ts";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import type { Account } from "../auth/contracts.ts";
+import { applyComplimentary, cents, complimentaryOffers, type ComplimentarySelection } from "./complimentary.ts";
+import { applyKotBillBuster, kotBillBusterOffers, type BillBusterSelection } from "./bill-buster.ts";
+import { findKotCoupon, listKotCoupons, priceKotCoupon } from "./coupon.ts";
+import {
+  decrementVariantStock,
+  incrementVariantStock,
+  syncProductQoh,
+} from "../inventory/stock-policy.ts";
+import type {
+  AdvancedKotOperation,
+  KotAdvancedStore,
+} from "./advanced-contracts.ts";
+import {
+  businessCalendarDay,
+  businessDayRange,
+  zonedTime,
+} from "../system/business-time.ts";
 
-const num=(v:unknown,d=0)=>typeof v==='number'?v:d,big=(v:unknown)=>BigInt(num(v)),str=(v:unknown)=>typeof v==='string'?v:'',opt=(v:unknown)=>typeof v==='number'?BigInt(v):null
-const asDate=(v:unknown)=>{if(typeof v!=='string')return new Date();const[d,m,y]=v.split('-').map(Number);return zonedTime(y!,m!,d!)}
-const range=(d:Date)=>businessDayRange(d)
-const audit=(a:Account,type:string,description:string,n:Date)=>({client_id:a.client.id,user_id:a.user.id,type,description,created_at:n,updated_at:n})
-export class PrismaKotAdvancedStore implements KotAdvancedStore{
- private readonly p:PrismaClient;constructor(p:PrismaClient){this.p=p}
- private async temp(a:Account){return this.p.kotTempTran.findMany({where:{client_id:a.client.id,user_id:a.user.id},orderBy:{id:'asc'}})}
- private async product(c:bigint,pid:bigint,vid:bigint){const[p,v,t]=await Promise.all([this.p.products.findFirst({where:{id:pid,client_id:c,status:1,trash:0}}),this.p.productVariants.findFirst({where:{id:vid,product_id:pid,client_id:c,status:1,trash:0}}),this.p.products.findFirst({where:{id:pid,client_id:c},select:{tax_id:true}}).then(async x=>x?this.p.taxes.findFirst({where:{id:x.tax_id,client_id:c,status:1,trash:0}}):null)]);return p&&v?{p,v,t}:null}
- private async save(a:Account,x:Record<string,unknown>,table:boolean){return this.p.$transaction(async t=>{const rows=await t.kotTempTran.findMany({where:{client_id:a.client.id,user_id:a.user.id}});if(!rows.length)throw new Error('No KOT bill items found.');let session=null;if(table){session=await t.tableSessions.findFirst({where:{id:big(x.tableSessionId),client_id:a.client.id,session_status:1}});if(!session)throw new Error('Table session not found.')}const payments=x.payment as Array<{paymentModeId:number;amount:number}>,modes=await t.paymentModes.findMany({where:{client_id:a.client.id,id:{in:payments.map(v=>BigInt(v.paymentModeId))},status:1,trash:0}});if(modes.length!==new Set(payments.map(v=>v.paymentModeId)).size)throw new Error('Invalid payment mode.');const settings=await t.billingSettings.findFirst({where:{client_id:a.client.id}}),subtotal=rows.reduce((s,r)=>s+Number(r.amount),0),discount=rows.reduce((s,r)=>s+Number(r.discount_amount),0),tax=rows.reduce((s,r)=>s+Number(r.gst_amount),0),charges=num(x.additionalCharges),roundOff=num(x.roundOffValue),total=Math.round((subtotal-discount+(settings?.exclusive_gst_billing===1?tax:0)+charges+roundOff)*1000)/1000;if(Math.abs(num(x.totalAmount)-total)>.011)throw new Error('Bill totals changed; refresh and retry.');if(Math.abs(payments.reduce((s,v)=>s+v.amount,0)-total)>.011)throw new Error('Payment total must equal bill total.');const now=new Date(),last=await t.kotBillMast.findFirst({where:{client_id:a.client.id,...(settings?.reset_bill_no_after_day_close===1?{bill_date:range(now)}:{})},orderBy:{id:'desc'}}),billNo=String(Number(last?.bill_no??0)+1),customer=table?session!.customer_id:opt(x.customerId);if(customer&&!await t.customers.findFirst({where:{id:customer,client_id:a.client.id,status:1,trash:0}}))throw new Error('Invalid customer.');const master=await t.kotBillMast.create({data:{client_id:a.client.id,user_id:a.user.id,bill_no:billNo,bill_date:now,bill_type:table?0:num(x.billType),table_session_id:session?.id??null,table_id:session?.table_id??null,waiter_id:session?.waiter_id??a.user.id,customer_id:customer,subtotal,discount_percentage:subtotal?discount*100/subtotal:0,discount,tax,additional_charges:charges,round_off_value:roundOff,grand_total:total,coupon_id:rows.find(r=>r.coupon_id)?.coupon_id??0n,bill_mode:num(x.billMode,1),created_by:a.user.id,created_at:now,updated_at:now}});await t.kotBillTran.createMany({data:rows.map(r=>({client_id:a.client.id,user_id:a.user.id,bill_no:billNo,bill_date:now,product_id:r.product_id,variant_id:r.variant_id,qty:r.qty,price:r.price,waiter_id:r.waiter_id,discount_percentage:r.discount_percentage,discount_amount:r.discount_amount,gst_percentage:r.gst_percentage,gst_amount:r.gst_amount,created_at:now,updated_at:now}))});await t.kotBillPayments.createMany({data:payments.map(v=>({client_id:a.client.id,bill_no:billNo,bill_date:now,payment_mode_id:BigInt(v.paymentModeId),amount:v.amount,user_id:a.user.id,created_at:now,updated_at:now}))});for(const r of rows){if(!await decrementVariantStock(t,{clientId:a.client.id,productId:r.product_id,variantId:r.variant_id,quantity:Number(r.qty),allowNegative:(settings?.allow_negative_inventory??1)===1,userId:a.user.id}))throw new Error('Insufficient stock.')}await syncProductQoh(t,a.client.id,rows.map(r=>r.product_id));await t.kotTempTran.deleteMany({where:{client_id:a.client.id,user_id:a.user.id}});if(session){await t.tableSessions.update({where:{id:session.id},data:{session_status:2,checkout_time:now,bill_no:billNo,bill_date:now,updated_by:a.user.id,updated_at:now}});await t.tables.update({where:{id:session.table_id},data:{table_status:1,updated_by:Number(a.user.id),updated_at:now}});await t.kotMast.updateMany({where:{client_id:a.client.id,table_session_id:session.id},data:{kot_status:4,updated_by:a.user.id,updated_at:now}})}await t.audits.create({data:audit(a,'add',`KOT bill ${billNo} saved`,now)});return{id:master.id,billNumber:billNo,billDate:now,total}}, {isolationLevel:'Serializable'})}
- async execute(o:AdvancedKotOperation,a:Account,x:Record<string,unknown>):Promise<unknown>{const c=a.client.id,u=a.user.id;switch(o){
- case'addMoreItems':return this.p.$transaction(async t=>{const s=await t.tableSessions.findFirst({where:{id:big(x.tableSessionId),client_id:c,session_status:1}});if(!s)throw new Error('Table session not found.');const items=x.items as Array<{productId:number;variantId:number;qty:number;price:number;remarks?:string|null}>,keys=items.map(i=>`${i.productId}:${i.variantId}`);if(new Set(keys).size!==keys.length)throw new Error('Duplicate products are not allowed.');const products=await t.products.findMany({where:{client_id:c,id:{in:items.map(i=>BigInt(i.productId))},status:1,trash:0}}),variants=await t.productVariants.findMany({where:{client_id:c,id:{in:items.map(i=>BigInt(i.variantId))},status:1,trash:0}});if(products.length!==new Set(items.map(i=>i.productId)).size||variants.length!==new Set(items.map(i=>i.variantId)).size||items.some(i=>variants.find(v=>v.id===BigInt(i.variantId))?.product_id!==BigInt(i.productId)))throw new Error('Invalid product or variant.');const now=new Date(),last=await t.kotMast.findFirst({where:{client_id:c,kot_date:range(now)},orderBy:{id:'desc'}}),kot=await t.kotMast.create({data:{client_id:c,kot_no:String(Number(last?.kot_no??0)+1),kot_date:now,table_session_id:s.id,table_id:s.table_id,waiter_id:s.waiter_id??u,remarks:typeof x.remarks==='string'?x.remarks:null,created_by:u,updated_by:u,created_at:now,updated_at:now}});await t.kotTran.createMany({data:items.map(i=>{const v=variants.find(v=>v.id===BigInt(i.variantId))!;return{client_id:c,kot_id:kot.id,product_id:BigInt(i.productId),variant_id:v.id,qty:i.qty,price:v.dine_in_price,amount:i.qty*v.dine_in_price,remarks:i.remarks??null,created_at:now,updated_at:now}})});return{id:kot.id,kotNumber:kot.kot_no}})
- case'updateKotItemPreparing':case'updateKotItemReady':case'updateKotItemServed':case'cancelKotItem':{const status=o==='updateKotItemPreparing'?2:o==='updateKotItemReady'?3:o==='updateKotItemServed'?4:5;return this.p.$transaction(async t=>{const kot=await t.kotMast.findFirst({where:{id:big(x.kotId),client_id:c}}),line=await t.kotTran.findFirst({where:{id:big(x.kotTranId),kot_id:big(x.kotId),client_id:c}});if(!kot||!line)throw new Error('KOT item not found.');if(line.item_status===4||line.item_status===5)throw new Error('Final KOT item cannot be changed.');await t.kotTran.update({where:{id:line.id},data:{item_status:status,updated_at:new Date()}});const remaining=await t.kotTran.count({where:{kot_id:kot.id,client_id:c,item_status:{notIn:[4,5]}}});if(!remaining)await t.kotMast.update({where:{id:kot.id},data:{kot_status:status===5?5:4,updated_by:u,updated_at:new Date()}});return{status}})}
- case'addToTemp':return this.p.$transaction(async t=>{const table=await t.tables.findFirst({where:{id:big(x.tableId),client_id:c}});if(!table)throw new Error('Table not found.');const s=await t.tableSessions.findFirst({where:{table_id:table.id,client_id:c,session_status:1}});if(!s)throw new Error('Table session not found.');const kots=await t.kotMast.findMany({where:{client_id:c,table_session_id:s.id,kot_status:{not:5}}}),lines=await t.kotTran.findMany({where:{client_id:c,kot_id:{in:kots.map(k=>k.id)},item_status:{not:5}}});await t.kotTempTran.deleteMany({where:{client_id:c,user_id:u}});const products=await t.products.findMany({where:{client_id:c,id:{in:lines.map(l=>l.product_id)}}}),taxes=await t.taxes.findMany({where:{client_id:c,id:{in:products.map(p=>p.tax_id)}}}),pm=new Map(products.map(p=>[p.id,p])),tm=new Map(taxes.map(v=>[v.id,v]));const settings=await t.billingSettings.findFirst({where:{client_id:c}}),now=new Date();await t.kotTempTran.createMany({data:lines.map(l=>{const tax=Number(tm.get(pm.get(l.product_id)!.tax_id)?.tax_percent??0),amount=Number(l.qty)*Number(l.price);return{client_id:c,user_id:u,waiter_id:s.waiter_id,table_session_id:s.id,customer_id:s.customer_id,product_id:l.product_id,variant_id:l.variant_id,qty:l.qty,price:l.price,amount,gst_percentage:tax,gst_amount:settings?.exclusive_gst_billing===1?amount*tax/100:amount*tax/(100+tax),created_at:now,updated_at:now}})});return{items:lines.length}})
- case'getKotTempBillItems':return this.temp(a)
- case'applyCoupon':{const now=new Date(),coupon=await this.p.coupons.findFirst({where:{client_id:c,coupon_code:str(x.couponCode),status:1,trash:0,from_date:{lte:now},to_date:{gte:now}}});if(!coupon||num(x.totalAmount)<Number(coupon.min_amount))throw new Error('Coupon is not applicable.');const discount=Math.min(coupon.discount_percentage?num(x.totalAmount)*Number(coupon.discount_percentage)/100:Number(coupon.discount_value),num(x.totalAmount));return{id:coupon.id,discountAmount:discount,discountPercentage:num(x.totalAmount)?discount*100/num(x.totalAmount):0}}
- case'applyBillDiscount':{const rows=await this.temp(a);if(!rows.length)throw new Error('No KOT bill items found.');if(x.couponId&&!await this.p.coupons.findFirst({where:{id:big(x.couponId),client_id:c,status:1,trash:0}}))throw new Error('Invalid coupon.');const subtotal=rows.reduce((s,r)=>s+Number(r.amount),0),discount=x.discountPercentage===undefined?num(x.discountAmount):subtotal*num(x.discountPercentage)/100;if(discount>subtotal)throw new Error('Discount exceeds subtotal.');await this.p.$transaction(rows.map(r=>this.p.kotTempTran.update({where:{id:r.id},data:{discount_percentage:subtotal?discount*100/subtotal:0,discount_amount:subtotal?discount*Number(r.amount)/subtotal:0,coupon_id:opt(x.couponId),updated_at:new Date()}})));return{discount}}
- case'saveTableBill':return this.save(a,x,true)
- case'addDirectBillItem':{const found=await this.product(c,big(x.productId),big(x.variantId));if(!found)throw new Error('Invalid product or variant.');const price=num(x.billType)===1?found.v.dine_in_price:found.v.take_away_price,existing=await this.p.kotTempTran.findFirst({where:{client_id:c,user_id:u,product_id:big(x.productId),variant_id:big(x.variantId)}}),quantity=(existing?Number(existing.qty):0)+num(x.qty),settings=await this.p.billingSettings.findFirst({where:{client_id:c}});if((settings?.allow_negative_inventory??1)!==1&&quantity>found.v.variant_qty)throw new Error('Insufficient stock.');const tax=Number(found.t?.tax_percent??0),amount=quantity*price,now=new Date();return existing?this.p.kotTempTran.update({where:{id:existing.id},data:{qty:quantity,price,amount,gst_percentage:tax,gst_amount:settings?.exclusive_gst_billing===1?amount*tax/100:amount*tax/(100+tax),updated_at:now}}):this.p.kotTempTran.create({data:{client_id:c,user_id:u,product_id:found.p.id,variant_id:found.v.id,qty:quantity,price,amount,gst_percentage:tax,gst_amount:settings?.exclusive_gst_billing===1?amount*tax/100:amount*tax/(100+tax),created_at:now,updated_at:now}})}
- case'saveTakeawayBill':return this.save(a,x,false)
- case'KotClearTempBill':return{deleted:(await this.p.kotTempTran.deleteMany({where:{client_id:c,user_id:u}})).count}
- case'KotSuspendBill':return this.p.$transaction(async t=>{const rows=await t.kotTempTran.findMany({where:{client_id:c,user_id:u}});if(!rows.length)throw new Error('No KOT bill items found.');const last=await t.suspendedItems.findFirst({where:{client_id:c},orderBy:{id:'desc'}}),no=`K${Number(last?.id??0n)+1}`,now=new Date();await t.suspendedItems.createMany({data:rows.map((r,i)=>({client_id:c,user_id:u,suspended_number:no,suspended_date:now,line_num:i+1,product_id:r.product_id,variant_id:r.variant_id,qty:r.qty,customer_name:typeof x.customerName==='string'?x.customerName:null,customer_mobile:typeof x.customerMobile==='string'?x.customerMobile:null,created_at:now,updated_at:now}))});await t.kotTempTran.deleteMany({where:{client_id:c,user_id:u}});return{suspendedNumber:no}})
- case'KotResumeSuspendedBill':return this.p.$transaction(async t=>{const rows=await t.suspendedItems.findMany({where:{client_id:c,suspended_number:str(x.suspendedNumber)}});if(!rows.length)throw new Error('Suspended bill not found.');if(await t.kotTempTran.count({where:{client_id:c,user_id:u}}))throw new Error('Clear the current KOT bill first.');const now=new Date();for(const r of rows){const found=await this.product(c,r.product_id,r.variant_id!);if(!found)throw new Error('A suspended product is unavailable.');const price=found.v.take_away_price,tax=Number(found.t?.tax_percent??0),amount=Number(r.qty)*price,settings=await t.billingSettings.findFirst({where:{client_id:c}});await t.kotTempTran.create({data:{client_id:c,user_id:u,product_id:r.product_id,variant_id:r.variant_id!,qty:r.qty,price,amount,gst_percentage:tax,gst_amount:settings?.exclusive_gst_billing===1?amount*tax/100:amount*tax/(100+tax),created_at:now,updated_at:now}})}await t.suspendedItems.deleteMany({where:{client_id:c,suspended_number:str(x.suspendedNumber)}});return{resumed:rows.length}})
- case'getKotDayCloseReport':{const d=asDate(x.date),[sales,bills,payments]=await Promise.all([this.p.kotBillMast.aggregate({where:{client_id:c,bill_date:range(d),bill_mode:{not:5}},_sum:{grand_total:true}}),this.p.kotBillMast.count({where:{client_id:c,bill_date:range(d),bill_mode:{not:5}}}),this.p.kotBillPayments.groupBy({by:['payment_mode_id'],where:{client_id:c,bill_date:range(d)},_sum:{amount:true}})]);return{date:d,totalSales:Number(sales._sum.grand_total??0),totalBills:bills,payments}}
- case'kotDayClose':return this.p.$transaction(async t=>{const now=new Date();if(await t.dayCloseDetails.findFirst({where:{client_id:c,day_close_date:range(now)}}))throw new Error('Day is already closed.');await t.dayCloseDetails.create({data:{client_id:c,user_id:u,day_close_date:now,created_at:now,updated_at:now}});await t.audits.create({data:audit(a,'day_close','KOT day closed',now)});return{closedAt:now}}, {isolationLevel:'Serializable'})
- case'kotOveringBill':return this.p.$transaction(async t=>{const d=asDate(x.billDate),bill=await t.kotBillMast.findFirst({where:{client_id:c,bill_no:String(x.billNo),bill_date:range(d),bill_mode:{not:5}}});if(!bill)throw new Error('KOT bill not found.');
-  // Cancelling returns the stock the bill took when it was saved.
-  const lines=await t.kotBillTran.findMany({where:{client_id:c,bill_no:bill.bill_no,bill_date:bill.bill_date}});for(const r of lines)await incrementVariantStock(t,{clientId:c,productId:r.product_id,variantId:r.variant_id,quantity:Number(r.qty),userId:u});await syncProductQoh(t,c,lines.map(r=>r.product_id));await t.kotBillMast.update({where:{id:bill.id},data:{bill_mode:5,updated_at:new Date()}});return{cancelled:true}},{isolationLevel:'Serializable'})
- case'getKotPrint':{const d=asDate(x.billDate),no=String(x.billNumber),[master,lines,payments,settings,descriptions]=await Promise.all([this.p.kotBillMast.findFirst({where:{client_id:c,bill_no:no,bill_date:range(d)}}),this.p.kotBillTran.findMany({where:{client_id:c,bill_no:no,bill_date:range(d)}}),this.p.kotBillPayments.findMany({where:{client_id:c,bill_no:no,bill_date:range(d)}}),this.p.billingSettings.findFirst({where:{client_id:c}}),this.p.billingSettingsDescriptions.findMany({where:{client_id:c}})]);if(!master)throw new Error('KOT bill not found.');return{master,lines,payments,settings,descriptions}}
- }}
+const num = (v: unknown, d = 0) => (typeof v === "number" ? v : d),
+  big = (v: unknown) => BigInt(num(v)),
+  str = (v: unknown) => (typeof v === "string" ? v : ""),
+  opt = (v: unknown) => (typeof v === "number" ? BigInt(v) : null);
+const asDate = (v: unknown) => {
+  if (typeof v !== "string") return new Date();
+  const [d, m, y] = v.split("-").map(Number);
+  return zonedTime(y!, m!, d!);
+};
+const range = (d: Date) => businessDayRange(d);
+import { findActiveWaiter } from "./waiter.ts";
+
+const dayCloseBlocked = new Set<AdvancedKotOperation>(["addMoreItems", "addToTemp", "applyCoupon", "applyBillDiscount", "applyKotItemDiscount", "saveTableBill", "addDirectBillItem", "saveTakeawayBill", "KotResumeSuspendedBill"]);
+const audit = (a: Account, type: string, description: string, n: Date) => ({
+  client_id: a.client.id,
+  user_id: a.user.id,
+  type,
+  description,
+  created_at: n,
+  updated_at: n,
+});
+type BillDiscount = { percentage: number } | { amount: number };
+function discountComponents(value: Prisma.JsonValue | undefined) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const bill = value.bill;
+  const configuredBill: BillDiscount | null = bill && typeof bill === "object" && !Array.isArray(bill)
+    ? typeof bill.percentage === "number" ? { percentage: bill.percentage }
+      : typeof bill.amount === "number" ? { amount: bill.amount } : null
+    : null;
+  return { itemAmount: num(value.itemAmount), bill: configuredBill };
+}
+export class PrismaKotAdvancedStore implements KotAdvancedStore {
+  private readonly p: PrismaClient;
+  constructor(p: PrismaClient) {
+    this.p = p;
+  }
+  private async temp(a: Account) {
+    return this.p.kotTempTran.findMany({
+      where: { client_id: a.client.id, user_id: a.user.id },
+      orderBy: { id: "asc" },
+    });
+  }
+  private async product(c: bigint, pid: bigint, vid: bigint) {
+    const [p, v, t] = await Promise.all([
+      this.p.products.findFirst({
+        where: { id: pid, client_id: c, status: 1, trash: 0 },
+      }),
+      this.p.productVariants.findFirst({
+        where: { id: vid, product_id: pid, client_id: c, status: 1, trash: 0 },
+      }),
+      this.p.products
+        .findFirst({
+          where: { id: pid, client_id: c },
+          select: { tax_id: true },
+        })
+        .then(async (x) =>
+          x
+            ? this.p.taxes.findFirst({
+                where: { id: x.tax_id, client_id: c, status: 1, trash: 0 },
+              })
+            : null,
+        ),
+    ]);
+    return p && v ? { p, v, t } : null;
+  }
+  private async save(a: Account, x: Record<string, unknown>, table: boolean) {
+    return this.p.$transaction(
+      async (t) => {
+        if (table) await lockDining(t, a.client.id);
+        const rows = await t.kotTempTran.findMany({
+          where: { client_id: a.client.id, user_id: a.user.id },
+          orderBy: { id: "asc" },
+        });
+        if (!rows.length && !x.complimentary) throw new Error("No KOT bill items found.");
+        let session = null;
+        if (table) {
+          session = await t.tableSessions.findFirst({
+            where: {
+              id: big(x.tableSessionId),
+              client_id: a.client.id,
+              session_status: 1,
+              checkout_time: null,
+            },
+          });
+          if (!session) throw new Error("Table session not found.");
+          if (rows.some((row) => row.table_session_id !== session!.id))
+            throw new Error("Bill items belong to a different table session.");
+          const tickets = await t.kotMast.findMany({
+            where: {
+              client_id: a.client.id,
+              table_session_id: session.id,
+              kot_status: { not: 5 },
+            },
+            select: { id: true },
+          });
+          const lines = await t.kotTran.findMany({
+            where: {
+              client_id: a.client.id,
+              kot_id: { in: tickets.map((k) => k.id) },
+              item_status: { not: 5 },
+            },
+          });
+          const billLineKey = (line: {
+            product_id: bigint;
+            variant_id: bigint;
+            qty: unknown;
+            price: unknown;
+          }) =>
+            [
+              line.product_id,
+              line.variant_id,
+              Number(line.qty).toFixed(2),
+              Number(line.price).toFixed(2),
+            ].join(":");
+          const savedKeys = rows.map(billLineKey).sort(),
+            currentKeys = lines.map(billLineKey).sort();
+          if (
+            savedKeys.length !== currentKeys.length ||
+            savedKeys.some((key, index) => key !== currentKeys[index])
+          )
+            throw new Error("Bill items changed; refresh the table and retry.");
+        } else if (rows.some((row) => row.table_session_id != null)) {
+          throw new Error("Bill items belong to a table session.");
+        }
+        const payments = x.payment as Array<{
+            paymentModeId: number;
+            amount: number;
+          }>,
+          modes = await t.paymentModes.findMany({
+            where: {
+              client_id: a.client.id,
+              id: { in: payments.map((v) => BigInt(v.paymentModeId)) },
+              status: 1,
+              trash: 0,
+            },
+          });
+        if (modes.length !== new Set(payments.map((v) => v.paymentModeId)).size)
+          throw new Error("Invalid payment mode.");
+        const settings = await t.billingSettings.findFirst({
+            where: { client_id: a.client.id },
+          }),
+          subtotal = rows.reduce((s, r) => s + Number(r.amount), 0),
+          discount = rows.reduce((s, r) => s + Number(r.discount_amount), 0),
+          tax = rows.reduce((s, r) => s + Number(r.gst_amount), 0),
+          charges = num(x.additionalCharges),
+          roundOff = num(x.roundOffValue),
+          gross =
+            Math.round(
+              (subtotal -
+                discount +
+                (settings?.exclusive_gst_billing === 1 ? tax : 0) +
+                charges +
+                roundOff) *
+                1000,
+            ) / 1000;
+        if (x.couponCode && (x.complimentary || x.billBuster || rows.some(row => row.coupon_id)))
+          throw new Error("Coupon cannot be combined with another offer.");
+        if (x.complimentary && x.billBuster) throw new Error("Choose either Bill Buster or Complimentary.");
+        if (x.complimentary && Math.abs(roundOff) > 0.005)
+          throw new Error("Invalid round-off for complimentary checkout.");
+        const complimentary = x.complimentary ? await applyComplimentary(
+          t, a.client.id,
+          await complimentaryOffers(t, a.client.id, rows, table ? 1 : num(x.billType), cents(gross), settings?.exclusive_gst_billing === 1),
+          x.complimentary as ComplimentarySelection,
+        ) : null;
+        const billBuster = x.billBuster ? await applyKotBillBuster(
+          t, a.client.id, rows, x.billBuster as BillBusterSelection, settings?.exclusive_gst_billing === 1,
+        ) : null;
+        const offer = complimentary ?? billBuster;
+        const coupon = x.couponCode ? await priceKotCoupon(
+          t, a.client.id, str(x.couponCode), rows, settings?.exclusive_gst_billing === 1,
+        ) : null;
+        const gift = complimentary?.addedItem;
+        const gifts = gift ? [{ ...gift, freeQty: gift.quantity }] : billBuster?.gifts ?? [];
+        const billedRows = [...(coupon?.lines ?? billBuster?.lines ?? rows), ...gifts.map(item => ({
+          product_id: BigInt(item.productId),
+          variant_id: BigInt(item.variantId),
+          qty: item.freeQty,
+          price: 0,
+          waiter_id: session?.waiter_id ?? a.user.id,
+          discount_percentage: 0,
+          discount_amount: 0,
+          gst_percentage: 0,
+          gst_amount: 0,
+        }))];
+        const savedDiscount = billBuster || coupon ? billedRows.reduce((sum, row) => sum + Number(row.discount_amount), 0) : discount;
+        const savedTax = billBuster || coupon ? billedRows.reduce((sum, row) => sum + Number(row.gst_amount), 0) : tax;
+        const total = coupon
+          ? Math.round((subtotal - savedDiscount + (settings?.exclusive_gst_billing === 1 ? savedTax : 0) + charges + roundOff) * 1000) / 1000
+          : offer ? (cents(gross) - cents(offer.amount)) / 100 : gross;
+        if (!billedRows.length) throw new Error("No KOT bill items found.");
+        if (!payments.length && (!(offer || coupon) || Math.abs(total) > 0.005)) throw new Error("Payment is required.");
+        if (Math.abs(num(x.totalAmount) - total) > 0.011)
+          throw new Error("Bill totals changed; refresh and retry.");
+        if (
+          Math.abs(payments.reduce((s, v) => s + v.amount, 0) - total) > 0.011
+        )
+          throw new Error("Payment total must equal bill total.");
+        const now = new Date(),
+          last = await t.kotBillMast.findFirst({
+            where: {
+              client_id: a.client.id,
+              ...(settings?.reset_bill_no_after_day_close === 1
+                ? { bill_date: range(now) }
+                : {}),
+            },
+            orderBy: { id: "desc" },
+          }),
+          billNo = String(Number(last?.bill_no ?? 0) + 1),
+          customer = table ? session!.customer_id : opt(x.customerId);
+        if (
+          customer &&
+          !(await t.customers.findFirst({
+            where: {
+              id: customer,
+              client_id: a.client.id,
+              status: 1,
+              trash: 0,
+            },
+          }))
+        )
+          throw new Error("Invalid customer.");
+        const master = await t.kotBillMast.create({
+          data: {
+            client_id: a.client.id,
+            user_id: a.user.id,
+            bill_no: billNo,
+            bill_date: now,
+            bill_type: table ? 0 : num(x.billType),
+            table_session_id: session?.id ?? null,
+            table_id: session?.table_id ?? null,
+            waiter_id: session?.waiter_id ?? a.user.id,
+            customer_id: customer,
+            subtotal,
+            discount_percentage: subtotal ? (savedDiscount * 100) / subtotal : 0,
+            discount: savedDiscount,
+            tax: savedTax,
+            additional_charges: charges,
+            round_off_value: roundOff,
+            grand_total: total,
+            coupon_id: coupon?.id ?? rows.find((r) => r.coupon_id)?.coupon_id ?? 0n,
+            bill_mode: num(x.billMode, 1),
+            created_by: a.user.id,
+            created_at: now,
+            updated_at: now,
+          },
+        });
+        await t.kotBillTran.createMany({
+          data: billedRows.map((r) => ({
+            client_id: a.client.id,
+            user_id: a.user.id,
+            bill_no: billNo,
+            bill_date: now,
+            product_id: r.product_id,
+            variant_id: r.variant_id,
+            qty: r.qty,
+            price: r.price,
+            waiter_id: r.waiter_id,
+            discount_percentage: r.discount_percentage,
+            discount_amount: r.discount_amount,
+            gst_percentage: r.gst_percentage,
+            gst_amount: r.gst_amount,
+            created_at: now,
+            updated_at: now,
+          })),
+        });
+        if (payments.length) await t.kotBillPayments.createMany({
+          data: payments.map((v) => ({
+            client_id: a.client.id,
+            bill_no: billNo,
+            bill_date: now,
+            payment_mode_id: BigInt(v.paymentModeId),
+            amount: v.amount,
+            user_id: a.user.id,
+            created_at: now,
+            updated_at: now,
+          })),
+        });
+        for (const r of billedRows) {
+          if (
+            !(await decrementVariantStock(t, {
+              clientId: a.client.id,
+              productId: r.product_id,
+              variantId: r.variant_id,
+              quantity: Number(r.qty),
+              allowNegative: (settings?.allow_negative_inventory ?? 1) === 1,
+              userId: a.user.id,
+            }))
+          )
+            throw new Error("Insufficient stock.");
+        }
+        await syncProductQoh(
+          t,
+          a.client.id,
+          billedRows.map((r) => r.product_id),
+        );
+        await t.kotTempTran.deleteMany({
+          where: { client_id: a.client.id, user_id: a.user.id },
+        });
+        if (session) {
+          await t.tableSessions.update({
+            where: { id: session.id },
+            data: {
+              session_status: 2,
+              ...(session.dining_policy ? {} : { dining_policy: defaultDiningPolicy }),
+              checkout_time: now,
+              bill_no: billNo,
+              bill_date: now,
+              updated_by: a.user.id,
+              updated_at: now,
+            },
+          });
+          await t.kotMast.updateMany({
+            where: {
+              client_id: a.client.id,
+              table_session_id: session.id,
+              kot_status: { not: 5 },
+            },
+            data: { kot_status: 4, updated_by: a.user.id, updated_at: now },
+          });
+        }
+        await t.audits.create({
+          data: audit(a, "add", complimentary
+            ? `KOT bill ${billNo} saved with complimentary rule #${complimentary.id} (${complimentary.name}), amount ${complimentary.amount.toFixed(2)}`
+            : billBuster ? `KOT bill ${billNo} saved with Bill Buster #${(x.billBuster as BillBusterSelection).schemeId}, amount ${billBuster.amount.toFixed(2)}`
+              : coupon ? `KOT bill ${billNo} saved with coupon #${coupon.id}, amount ${coupon.discountAmount.toFixed(2)}`
+                : `KOT bill ${billNo} saved`, now),
+        });
+        return { id: master.id, billNumber: billNo, billDate: now, total };
+      },
+      { isolationLevel: "Serializable" },
+    );
+  }
+  async execute(
+    o: AdvancedKotOperation,
+    a: Account,
+    x: Record<string, unknown>,
+  ): Promise<unknown> {
+    const c = a.client.id,
+      u = a.user.id;
+    // Orders and bills stop once today's business day is closed (same rule as retail billing).
+    if (dayCloseBlocked.has(o) && (await this.p.dayCloseDetails.findFirst({ where: { client_id: c, day_close_date: range(new Date()) }, select: { id: true } })))
+      throw new Error("Day is already closed. Billing resumes on the next business date.");
+    switch (o) {
+      case "addMoreItems":
+        return this.p.$transaction(
+          async (t) => {
+            await lockDining(t, c);
+            const s = await t.tableSessions.findFirst({
+              where: {
+                id: big(x.tableSessionId),
+                client_id: c,
+                session_status: 1,
+                checkout_time: null,
+              },
+            });
+            if (!s) throw new Error("Table session not found.");
+            const waiter = x.waiterId == null ? null : await findActiveWaiter(t, c, big(x.waiterId));
+            if (x.waiterId != null && !waiter) throw new Error("Invalid waiter.");
+            if (waiter && waiter.id !== s.waiter_id) {
+              await t.tableSessions.updateMany({
+                where: { id: s.id, client_id: c },
+                data: { waiter_id: waiter.id, updated_by: u, updated_at: new Date() },
+              });
+            }
+            const items = x.items as Array<{
+                productId: number;
+                variantId: number;
+                qty: number;
+                price: number;
+                remarks?: string | null;
+              }>,
+              keys = items.map((i) => `${i.productId}:${i.variantId}`);
+            if (new Set(keys).size !== keys.length)
+              throw new Error("Duplicate products are not allowed.");
+            const products = await t.products.findMany({
+                where: {
+                  client_id: c,
+                  id: { in: items.map((i) => BigInt(i.productId)) },
+                  status: 1,
+                  trash: 0,
+                },
+              }),
+              variants = await t.productVariants.findMany({
+                where: {
+                  client_id: c,
+                  id: { in: items.map((i) => BigInt(i.variantId)) },
+                  status: 1,
+                  trash: 0,
+                },
+              });
+            if (
+              products.length !== new Set(items.map((i) => i.productId)).size ||
+              variants.length !== new Set(items.map((i) => i.variantId)).size ||
+              items.some(
+                (i) =>
+                  variants.find((v) => v.id === BigInt(i.variantId))
+                    ?.product_id !== BigInt(i.productId),
+              )
+            )
+              throw new Error("Invalid product or variant.");
+            const now = new Date(),
+              kotDate = businessCalendarDay(now),
+              last = await t.kotMast.findFirst({
+                where: { client_id: c, kot_date: kotDate },
+                orderBy: { id: "desc" },
+              }),
+              kot = await t.kotMast.create({
+                data: {
+                  client_id: c,
+                  kot_no: String(Number(last?.kot_no ?? 0) + 1),
+                  kot_date: kotDate,
+                  table_session_id: s.id,
+                  table_id: s.table_id,
+                  waiter_id: waiter?.id ?? s.waiter_id ?? u,
+                  remarks: typeof x.remarks === "string" ? x.remarks : null,
+                  created_by: u,
+                  updated_by: u,
+                  created_at: now,
+                  updated_at: now,
+                },
+              });
+            await t.kotTran.createMany({
+              data: items.map((i) => {
+                const v = variants.find((v) => v.id === BigInt(i.variantId))!;
+                return {
+                  client_id: c,
+                  kot_id: kot.id,
+                  product_id: BigInt(i.productId),
+                  variant_id: v.id,
+                  qty: i.qty,
+                  price: v.dine_in_price,
+                  amount: i.qty * v.dine_in_price,
+                  remarks: i.remarks ?? null,
+                  created_at: now,
+                  updated_at: now,
+                };
+              }),
+            });
+            return { id: kot.id, kotNumber: kot.kot_no };
+          },
+          { isolationLevel: "Serializable" },
+        );
+      case "updateKotItemPreparing":
+      case "updateKotItemReady":
+      case "updateKotItemServed":
+      case "cancelKotItem": {
+        const status =
+          o === "updateKotItemPreparing"
+            ? 2
+            : o === "updateKotItemReady"
+              ? 3
+              : o === "updateKotItemServed"
+                ? 4
+                : 5;
+        const kotId = big(x.kotId);
+        return this.p.$transaction(
+          async (t) => {
+            const kotWhere = { id: kotId, client_id: c };
+            const lineWhere = {
+              id: big(x.kotTranId),
+              kot_id: kotId,
+              client_id: c,
+            };
+            const kot = await t.kotMast.findFirst({ where: kotWhere });
+            const line = await t.kotTran.findFirst({ where: lineWhere });
+            if (!kot || !line) throw new Error("KOT item not found.");
+            if (line.item_status === status) return { status };
+            const canChange =
+              status === 5
+                ? line.item_status < 4
+                : line.item_status === status - 1;
+            if (!canChange)
+              throw new Error(
+                "KOT item status changed. Refresh and try again.",
+              );
+            const now = new Date();
+            await t.kotTran.update({
+              where: { id: line.id },
+              data: { item_status: status, updated_at: now },
+            });
+            const lines = await t.kotTran.findMany({
+              where: { kot_id: kotId, client_id: c },
+              select: { item_status: true },
+            });
+            const activeStatuses = lines
+              .map((item) => item.item_status)
+              .filter((value) => value !== 5);
+            let kotStatus = 5;
+            if (activeStatuses.length) {
+              const earliest = Math.min(...activeStatuses);
+              kotStatus =
+                earliest === 1 && activeStatuses.some((value) => value > 1)
+                  ? 2
+                  : earliest;
+            }
+            await t.kotMast.update({
+              where: { id: kotId },
+              data: { kot_status: kotStatus, updated_by: u, updated_at: now },
+            });
+            return { status };
+          },
+          { isolationLevel: "Serializable" },
+        );
+      }
+      case "addToTemp":
+        return this.p.$transaction(async (t) => {
+          if (x.tableSessionId !== undefined) await lockDining(t, c);
+          const table = await t.tables.findFirst({
+            where: { id: big(x.tableId), client_id: c },
+          });
+          if (!table) throw new Error("Table not found.");
+          const s = await t.tableSessions.findFirst({
+            where: {
+              table_id: table.id,
+              ...(x.tableSessionId !== undefined ? { id: big(x.tableSessionId) } : {}),
+              client_id: c,
+              session_status: 1,
+              checkout_time: null,
+            },
+          });
+          if (!s) throw new Error("Table session not found.");
+          const kots = await t.kotMast.findMany({
+              where: {
+                client_id: c,
+                table_session_id: s.id,
+                kot_status: { not: 5 },
+              },
+            }),
+            lines = await t.kotTran.findMany({
+              where: {
+                client_id: c,
+                kot_id: { in: kots.map((k) => k.id) },
+                item_status: { not: 5 },
+              },
+            });
+          await t.kotTempTran.deleteMany({
+            where: { client_id: c, user_id: u },
+          });
+          const products = await t.products.findMany({
+              where: {
+                client_id: c,
+                id: { in: lines.map((l) => l.product_id) },
+              },
+            }),
+            taxes = await t.taxes.findMany({
+              where: {
+                client_id: c,
+                id: { in: products.map((p) => p.tax_id) },
+              },
+            }),
+            pm = new Map(products.map((p) => [p.id, p])),
+            tm = new Map(taxes.map((v) => [v.id, v]));
+          const settings = await t.billingSettings.findFirst({
+              where: { client_id: c },
+            }),
+            now = new Date();
+          await t.kotTempTran.createMany({
+            data: lines.map((l) => {
+              const tax = Number(
+                  tm.get(pm.get(l.product_id)!.tax_id)?.tax_percent ?? 0,
+                ),
+                amount = Number(l.qty) * Number(l.price);
+              return {
+                client_id: c,
+                user_id: u,
+                waiter_id: s.waiter_id,
+                table_session_id: s.id,
+                customer_id: s.customer_id,
+                product_id: l.product_id,
+                variant_id: l.variant_id,
+                qty: l.qty,
+                price: l.price,
+                amount,
+                gst_percentage: tax,
+                gst_amount:
+                  settings?.exclusive_gst_billing === 1
+                    ? (amount * tax) / 100
+                    : (amount * tax) / (100 + tax),
+                created_at: now,
+                updated_at: now,
+              };
+            }),
+          });
+          return { items: lines.length, tableSessionId: s.id };
+        });
+      case "getKotTempBillItems": {
+        const rows = await this.temp(a);
+        if (!rows.length) return rows;
+        const [products, variants] = await Promise.all([
+          this.p.products.findMany({
+            where: {
+              client_id: c,
+              id: { in: rows.map((row) => row.product_id) },
+            },
+            select: { id: true, product_full_name: true, dietary_type: true },
+          }),
+          this.p.productVariants.findMany({
+            where: {
+              client_id: c,
+              id: { in: rows.map((row) => row.variant_id) },
+            },
+            select: { id: true, pack_size: true },
+          }),
+        ]);
+        const productById = new Map(
+          products.map((product) => [product.id, product]),
+        );
+        const variantById = new Map(
+          variants.map((variant) => [variant.id, variant]),
+        );
+        return rows.map((row) => ({
+          ...row,
+          productName:
+            productById.get(row.product_id)?.product_full_name ?? null,
+          dietaryType:
+            productById.get(row.product_id)?.dietary_type ?? "not_applicable",
+          packSize: variantById.get(row.variant_id)?.pack_size ?? null,
+        }));
+      }
+      case "getKotBillBusters": {
+        const session = opt(x.tableSessionId);
+        const rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session);
+        if (!x.billBuster) return kotBillBusterOffers(this.p, c, rows);
+        const settings = await this.p.billingSettings.findFirst({ where: { client_id: c } });
+        const result = await applyKotBillBuster(this.p, c, rows, x.billBuster as BillBusterSelection, settings?.exclusive_gst_billing === 1);
+        return {
+          ...result,
+          lines: result.lines.map(row => ({ id: String(row.id), discount: Number(row.discount_amount), tax: Number(row.gst_amount) })),
+        };
+      }
+      case "getKotComplimentary": {
+        const session = opt(x.tableSessionId),
+          rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session),
+          settings = await this.p.billingSettings.findFirst({ where: { client_id: c } }),
+          exclusiveTax = settings?.exclusive_gst_billing === 1,
+          gross = cents(rows.reduce((sum, row) => sum + Number(row.amount) - Number(row.discount_amount)
+            + (exclusiveTax ? Number(row.gst_amount) : 0), num(x.additionalCharges))),
+          offers = await complimentaryOffers(this.p, c, rows, session ? 1 : num(x.billType), gross, exclusiveTax);
+        return x.complimentary
+          ? applyComplimentary(this.p, c, offers, x.complimentary as ComplimentarySelection)
+          : offers;
+      }
+      case "applyCoupon": {
+        if (x.checkout === true) {
+          const session = opt(x.tableSessionId);
+          const rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session);
+          if (x.list === true) return listKotCoupons(
+            this.p, c, rows.some(row => row.coupon_id) ? [] : rows, str(x.searchStr), num(x.page, 1),
+          );
+          if (rows.some(row => row.coupon_id)) throw new Error("Coupon is already applied to this bill.");
+          const settings = await this.p.billingSettings.findFirst({ where: { client_id: c } });
+          const coupon = await priceKotCoupon(this.p, c, str(x.couponCode), rows, settings?.exclusive_gst_billing === 1);
+          return {
+            id: coupon.id, code: coupon.code, discountAmount: coupon.discountAmount,
+            lines: coupon.lines.map(row => ({ id: String(row.id), discount: row.discount_amount, tax: row.gst_amount })),
+          };
+        }
+        const coupon = await findKotCoupon(this.p, c, str(x.couponCode), num(x.totalAmount));
+        return {
+          id: coupon.id,
+          discountAmount: coupon.discountAmount,
+          discountPercentage: num(x.totalAmount)
+            ? (coupon.discountAmount * 100) / num(x.totalAmount)
+            : 0,
+        };
+      }
+      case "applyKotItemDiscount":
+      case "applyBillDiscount":
+        return this.p.$transaction(
+          async (t) => {
+            const lineId = opt(x.lineId);
+            if (o === "applyKotItemDiscount" && !lineId)
+              throw new Error("Invalid selected bill item.");
+            const rows = await t.kotTempTran.findMany({
+              where: {
+                client_id: c, user_id: u,
+                ...(x.tableSessionId !== undefined ? { table_session_id: opt(x.tableSessionId) } : {}),
+              },
+              orderBy: { id: "asc" },
+            });
+            const selected = lineId ? rows.find(row => row.id === lineId) : null;
+            if (lineId && !selected) throw new Error("No KOT bill item found. Refresh the cart and try again.");
+            if (!rows.length) throw new Error("No KOT bill items found.");
+            const couponId = opt(x.couponId);
+            const today = businessCalendarDay();
+            if (
+              couponId &&
+              !(await t.coupons.findFirst({
+                where: {
+                  id: couponId,
+                  client_id: c,
+                  status: 1,
+                  from_date: { lte: today },
+                  to_date: { gte: today },
+                },
+              }))
+            ) {
+              throw new Error("Invalid coupon.");
+            }
+            if (!couponId && rows.some(row => row.coupon_id))
+              throw new Error("Discount cannot be changed while a legacy coupon is applied.");
+            const removing = x.discountPercentage === 0 || x.discountAmount === 0;
+            const priorBill = rows.map(row => discountComponents(row.discount_components)?.bill).find(Boolean) ?? null;
+            const allowedProducts = (!removing || (selected && priorBill)) && !couponId ? new Set((await t.productControls.findMany({
+              where: { client_id: c, product_id: { in: [...new Set(rows.map(row => row.product_id))] }, allow_discount: 1 },
+              select: { product_id: true },
+            })).map(row => row.product_id)) : null;
+            const draft = rows.map(row => {
+              const gross = cents(Number(row.amount));
+              const previous = discountComponents(row.discount_components);
+              const item = couponId ? 0 : cents(previous?.itemAmount ?? Number(row.discount_amount ?? 0));
+              return { row, gross, item: Math.min(item, gross), allowed: !allowedProducts || allowedProducts.has(row.product_id) };
+            });
+            const scope = draft.filter(line => line.allowed && (!selected || line.row.id === selected.id));
+            if (!removing && !scope.length)
+              throw new Error(lineId ? "Discount is not applicable for this item." : "Discount is not applicable for the items in this bill.");
+            const subtotal = scope.reduce((total, line) => total + line.gross - (selected ? 0 : line.item), 0);
+            const discount = Math.round(
+              x.discountPercentage === undefined
+                ? num(x.discountAmount) * 100
+                : (subtotal * num(x.discountPercentage)) / 100,
+            );
+            if (discount > subtotal)
+              throw new Error(lineId ? "Discount exceeds the item amount." : "Discount exceeds the subtotal of discountable items.");
+            const target = selected && draft.find(line => line.row.id === selected.id);
+            if (target) target.item = discount;
+            const bill: BillDiscount | null = selected ? priorBill : removing ? null
+              : x.discountPercentage === undefined ? { amount: num(x.discountAmount) } : { percentage: num(x.discountPercentage) };
+            const remaining = draft.reduce((sum, line) => sum + (line.allowed ? line.gross - line.item : 0), 0);
+            const billDiscount = !bill ? 0 : "percentage" in bill
+              ? Math.round(remaining * bill.percentage / 100)
+              : Math.min(remaining, cents(bill.amount));
+            const updates = selected && !bill ? draft.filter(line => line.row.id === selected.id) : draft;
+            let billed = 0;
+            let allocated = 0;
+            const priced = updates.map(line => {
+              billed += line.allowed ? line.gross - line.item : 0;
+              const next = remaining ? Math.round(billDiscount * billed / remaining) : 0;
+              const combined = line.item + next - allocated;
+              allocated = next;
+              return { ...line, combined };
+            });
+            if (discount > 0 && !couponId) {
+              const cashier = await t.clientUsers.findFirst({
+                where: { client_id: c, id: u },
+                select: { max_discount_percentage: true, is_admin: true },
+              });
+              const limit = Number(cashier?.max_discount_percentage ?? 0);
+              const unlimited = (cashier?.is_admin ?? a.user.isAdmin) === 1 && limit <= 0;
+              if (!unlimited && (discount - subtotal * limit / 100 > 1 ||
+                priced.some(line => line.combined - line.gross * limit / 100 > 1)))
+                throw new Error(`Discount percentage cannot exceed your maximum allowed user discount of ${limit}%.`);
+            }
+            const settings = await t.billingSettings.findFirst({
+              where: { client_id: c },
+            });
+            const now = new Date();
+            for (const { row, item, combined, allowed } of priced) {
+              if (!selected && !allowed && !discountComponents(row.discount_components)?.bill) continue;
+              const lineDiscount = combined / 100;
+              const taxRate = Number(row.gst_percentage);
+              const taxable = Number(row.amount) - lineDiscount;
+              const divisor =
+                settings?.exclusive_gst_billing === 1 ? 100 : 100 + taxRate;
+              const gstAmount =
+                Math.round((taxable * taxRate * 100) / divisor) / 100;
+              await t.kotTempTran.update({
+                where: { id: row.id },
+                data: {
+                  discount_percentage: Number(row.amount)
+                    ? (lineDiscount * 100) / Number(row.amount)
+                    : 0,
+                  discount_amount: lineDiscount,
+                  discount_components: couponId ? Prisma.DbNull : { itemAmount: item / 100, bill: allowed ? bill : null },
+                  gst_amount: gstAmount,
+                  coupon_id: couponId,
+                  updated_at: now,
+                },
+              });
+            }
+            return { discount: discount / 100 };
+          },
+          { isolationLevel: "Serializable" },
+        );
+      case "saveTableBill":
+        return this.save(a, x, true);
+      case "addDirectBillItem": {
+        const productId = big(x.productId),
+          variantId = big(x.variantId);
+        const where = {
+          client_id: c,
+          user_id: u,
+          table_session_id: null,
+          product_id: productId,
+          variant_id: variantId,
+        };
+        if (x.replaceQuantity === true && num(x.qty) === 0) {
+          return {
+            deleted: (await this.p.kotTempTran.deleteMany({ where })).count,
+          };
+        }
+        const found = await this.product(c, productId, variantId);
+        if (!found) throw new Error("Invalid product or variant.");
+        const price =
+          num(x.billType) === 1
+            ? found.v.dine_in_price
+            : found.v.take_away_price;
+        const existing = await this.p.kotTempTran.findFirst({ where });
+        const quantity =
+          num(x.qty) + (x.replaceQuantity ? 0 : Number(existing?.qty ?? 0));
+        const settings = await this.p.billingSettings.findFirst({
+          where: { client_id: c },
+        });
+        if (
+          (settings?.allow_negative_inventory ?? 1) !== 1 &&
+          quantity > found.v.variant_qty
+        )
+          throw new Error("Insufficient stock.");
+        const tax = Number(found.t?.tax_percent ?? 0),
+          amount = quantity * price,
+          now = new Date();
+        const data = {
+          qty: quantity,
+          price,
+          amount,
+          gst_percentage: tax,
+          gst_amount:
+            settings?.exclusive_gst_billing === 1
+              ? (amount * tax) / 100
+              : (amount * tax) / (100 + tax),
+          ...(x.replaceQuantity
+            ? { discount_percentage: 0, discount_amount: 0, discount_components: Prisma.DbNull, coupon_id: null }
+            : {}),
+          updated_at: now,
+        };
+        return existing
+          ? this.p.kotTempTran.update({ where: { id: existing.id }, data })
+          : this.p.kotTempTran.create({
+              data: {
+                client_id: c,
+                user_id: u,
+                product_id: productId,
+                variant_id: variantId,
+                created_at: now,
+                ...data,
+              },
+            });
+      }
+      case "saveTakeawayBill":
+        return this.save(a, x, false);
+      case "KotClearTempBill":
+        return {
+          deleted: (
+            await this.p.kotTempTran.deleteMany({
+              where: { client_id: c, user_id: u },
+            })
+          ).count,
+        };
+      case "getKotSuspendedBills": {
+        const search = str(x.search);
+        const bills = await this.p.suspendedItems.groupBy({
+          by: ["suspended_number", "suspended_date", "customer_name", "customer_mobile"],
+          where: {
+            client_id: c, user_id: u, suspended_number: { startsWith: "K" },
+            ...(search ? { OR: [
+              { suspended_number: { contains: search } },
+              { customer_name: { contains: search } },
+              { customer_mobile: { contains: search } },
+            ] } : {}),
+          },
+          _count: { _all: true },
+          orderBy: [{ suspended_date: "desc" }, { suspended_number: "desc" }],
+          take: 100,
+        });
+        return bills.map(bill => ({
+          suspendedNumber: bill.suspended_number, suspendedDate: bill.suspended_date,
+          customerName: bill.customer_name, customerMobile: bill.customer_mobile,
+          totalItems: bill._count._all,
+        }));
+      }
+      case "KotSuspendBill":
+        return this.p.$transaction(async (t) => {
+          const rows = await t.kotTempTran.findMany({
+            where: { client_id: c, user_id: u },
+          });
+          if (!rows.length) throw new Error("No KOT bill items found.");
+          if (rows.some((row) => row.table_session_id != null))
+            throw new Error(
+              "Table KOTs remain available on the table and cannot be suspended.",
+            );
+          const last = await t.suspendedItems.findFirst({
+              where: { client_id: c },
+              orderBy: { id: "desc" },
+            }),
+            no = `K${Number(last?.id ?? 0n) + 1}`,
+            now = new Date();
+          await t.suspendedItems.createMany({
+            data: rows.map((r, i) => ({
+              client_id: c,
+              user_id: u,
+              suspended_number: no,
+              suspended_date: now,
+              line_num: i + 1,
+              product_id: r.product_id,
+              variant_id: r.variant_id,
+              qty: r.qty,
+              customer_name:
+                typeof x.customerName === "string" ? x.customerName : null,
+              customer_mobile:
+                typeof x.customerMobile === "string" ? x.customerMobile : null,
+              created_at: now,
+              updated_at: now,
+            })),
+          });
+          await t.kotTempTran.deleteMany({
+            where: { client_id: c, user_id: u },
+          });
+          return { suspendedNumber: no };
+        });
+      case "KotResumeSuspendedBill":
+        return this.p.$transaction(async (t) => {
+          const rows = await t.suspendedItems.findMany({
+            where: {
+              client_id: c,
+              user_id: u,
+              suspended_number: str(x.suspendedNumber),
+            },
+          });
+          if (!rows.length) throw new Error("Suspended bill not found.");
+          if (
+            await t.kotTempTran.count({ where: { client_id: c, user_id: u } })
+          )
+            throw new Error("Clear the current KOT bill first.");
+          const now = new Date();
+          for (const r of rows) {
+            const found = await this.product(c, r.product_id, r.variant_id!);
+            if (!found) throw new Error("A suspended product is unavailable.");
+            const price = found.v.take_away_price,
+              tax = Number(found.t?.tax_percent ?? 0),
+              amount = Number(r.qty) * price,
+              settings = await t.billingSettings.findFirst({
+                where: { client_id: c },
+              });
+            await t.kotTempTran.create({
+              data: {
+                client_id: c,
+                user_id: u,
+                product_id: r.product_id,
+                variant_id: r.variant_id!,
+                qty: r.qty,
+                price,
+                amount,
+                gst_percentage: tax,
+                gst_amount:
+                  settings?.exclusive_gst_billing === 1
+                    ? (amount * tax) / 100
+                    : (amount * tax) / (100 + tax),
+                created_at: now,
+                updated_at: now,
+              },
+            });
+          }
+          await t.suspendedItems.deleteMany({
+            where: {
+              client_id: c,
+              user_id: u,
+              suspended_number: str(x.suspendedNumber),
+            },
+          });
+          const mobile = rows[0]?.customer_mobile,
+            customer = mobile
+              ? await t.customers.findFirst({
+                  where: { client_id: c, mobile, status: 1, trash: 0 },
+                })
+              : null;
+          return {
+            resumed: rows.length,
+            customer: customer
+              ? {
+                  id: customer.id,
+                  customerName: customer.customer_name,
+                  mobile: customer.mobile,
+                }
+              : null,
+          };
+        });
+      case "getKotDayCloseReport": {
+        const d = asDate(x.date),
+          [sales, bills, payments] = await Promise.all([
+            this.p.kotBillMast.aggregate({
+              where: {
+                client_id: c,
+                bill_date: range(d),
+                bill_mode: { not: 5 },
+              },
+              _sum: { grand_total: true },
+            }),
+            this.p.kotBillMast.count({
+              where: {
+                client_id: c,
+                bill_date: range(d),
+                bill_mode: { not: 5 },
+              },
+            }),
+            this.p.kotBillPayments.groupBy({
+              by: ["payment_mode_id"],
+              where: { client_id: c, bill_date: range(d) },
+              _sum: { amount: true },
+            }),
+          ]);
+        return {
+          date: d,
+          totalSales: Number(sales._sum.grand_total ?? 0),
+          totalBills: bills,
+          payments,
+        };
+      }
+      case "kotDayClose":
+        return this.p.$transaction(
+          async (t) => {
+            const now = new Date();
+            if (
+              await t.dayCloseDetails.findFirst({
+                where: { client_id: c, day_close_date: range(now) },
+              })
+            )
+              throw new Error("Day is already closed.");
+            await t.dayCloseDetails.create({
+              data: {
+                client_id: c,
+                user_id: u,
+                day_close_date: now,
+                created_at: now,
+                updated_at: now,
+              },
+            });
+            await t.audits.create({
+              data: audit(a, "day_close", "KOT day closed", now),
+            });
+            return { closedAt: now };
+          },
+          { isolationLevel: "Serializable" },
+        );
+      case "kotOveringBill":
+        return this.p.$transaction(
+          async (t) => {
+            const d = asDate(x.billDate),
+              bill = await t.kotBillMast.findFirst({
+                where: {
+                  client_id: c,
+                  bill_no: String(x.billNo),
+                  bill_date: range(d),
+                  bill_mode: { not: 5 },
+                },
+              });
+            if (!bill) throw new Error("KOT bill not found.");
+            // Cancelling returns the stock the bill took when it was saved.
+            const lines = await t.kotBillTran.findMany({
+              where: {
+                client_id: c,
+                bill_no: bill.bill_no,
+                bill_date: bill.bill_date,
+              },
+            });
+            for (const r of lines)
+              await incrementVariantStock(t, {
+                clientId: c,
+                productId: r.product_id,
+                variantId: r.variant_id,
+                quantity: Number(r.qty),
+                userId: u,
+              });
+            await syncProductQoh(
+              t,
+              c,
+              lines.map((r) => r.product_id),
+            );
+            await t.kotBillMast.update({
+              where: { id: bill.id },
+              data: { bill_mode: 5, updated_at: new Date() },
+            });
+            return { cancelled: true };
+          },
+          { isolationLevel: "Serializable" },
+        );
+      case "getKotPrint": {
+        const d = asDate(x.billDate),
+          no = String(x.billNumber),
+          [master, lines, payments, settings, descriptions] = await Promise.all(
+            [
+              this.p.kotBillMast.findFirst({
+                where: { client_id: c, bill_no: no, bill_date: range(d) },
+              }),
+              this.p.kotBillTran.findMany({
+                where: { client_id: c, bill_no: no, bill_date: range(d) },
+              }),
+              this.p.kotBillPayments.findMany({
+                where: { client_id: c, bill_no: no, bill_date: range(d) },
+              }),
+              this.p.billingSettings.findFirst({ where: { client_id: c } }),
+              this.p.billingSettingsDescriptions.findMany({
+                where: { client_id: c },
+              }),
+            ],
+          );
+        if (!master) throw new Error("KOT bill not found.");
+        return { master, lines, payments, settings, descriptions };
+      }
+    }
+  }
 }
