@@ -9,12 +9,19 @@ export const clientFieldLabels: Record<string, string> = {
   start_date: 'Start date', end_date: 'End date', subscription_duration: 'Subscription duration',
   subscription_amount: 'Subscription amount', subscription_discount_type: 'Subscription discount type', subscription_discount_value: 'Subscription discount value', subscription_gst: 'Subscription GST %',
   whatsapp_monthly_quota: 'Free WhatsApp messages per month', whatsapp_price: 'WhatsApp price per message',
-  status: 'Status', password: 'Admin password', features: 'Feature access', sub_features: 'Feature access',
+  plan_id: 'Plan', status: 'Status', password: 'Admin password', features: 'Feature access', sub_features: 'Feature access',
 }
 for (const prefix of ['installation', 'subscription']) {
   for (const [field, label] of Object.entries({ paid_amount: 'paid amount', payment_mode: 'payment mode', reference_number: 'reference', payment_date: 'payment date' })) {
     clientFieldLabels[`${prefix}_${field}`] = `${prefix === 'installation' ? 'Installation' : 'Subscription'} ${label}`
   }
+}
+
+export const subscriptionMonths: Record<number, number> = { 1: 3, 2: 6, 3: 12 }
+/** Subscription amount suggested by a plan's monthly offer price; null when the plan or duration is unknown. */
+export function planSubscriptionAmount(offerPrice: number | undefined, duration: unknown): number | null {
+  const months = subscriptionMonths[Number(duration)]
+  return offerPrice === undefined || !months ? null : Math.round(offerPrice * months * 100) / 100
 }
 
 export const clientPasswordHelp = 'Use 10-128 characters with uppercase, lowercase, a number and a special character.'
@@ -26,6 +33,7 @@ export function validateClientForm(values: Record<string, unknown>, creating: bo
   else if (password && (password.length < 10 || password.length > 128 || !/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).+$/.test(password))) errors.password = clientPasswordHelp
   const mobile = String(values.mobile ?? '').trim(), alternate = String(values.alternate_mobile ?? '').trim()
   if (alternate && alternate === mobile) errors.alternate_mobile = 'Use a different number, or leave Alternate mobile blank.'
+  if (creating && !values.plan_id) errors.plan_id = 'Choose a plan for this client.'
   const from = String(values.start_date ?? ''), to = String(values.end_date ?? '')
   if (from && to && to <= from) errors.end_date = 'End date must be after Start date.'
   return errors

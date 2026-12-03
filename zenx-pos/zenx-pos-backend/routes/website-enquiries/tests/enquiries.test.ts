@@ -229,3 +229,10 @@ test('admin inbox requires a current authenticated admin and supports filters, p
     assert.equal((await post(path + '/27/status', { status: 'closed' }, cookie)).status, 401)
   })
 })
+
+test('a quote names a plan on sale (from super admin) or Help me choose', async () => {
+  const service = new WebsiteEnquiryService(new MemoryEnquiries(), async () => ['Basic', 'Premium'])
+  assert.deepEqual(await service.submit({ ...valid(), selectedPlan: 'Basic' }, null), { created: true })
+  assert.deepEqual(await service.submit({ ...valid(), selectedPlan: 'Help me choose' }, null), { created: true })
+  await assert.rejects(() => service.submit({ ...valid(), selectedPlan: 'Standard' }, null), (error: any) => error.status === 422 && /plans shown/.test(error.message))
+})

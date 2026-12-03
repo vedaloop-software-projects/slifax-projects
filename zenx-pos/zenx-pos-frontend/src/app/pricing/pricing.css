@@ -20,7 +20,7 @@
 .zx-pricing-section-heading { display: flex; justify-content: space-between; align-items: end; gap: 35px; margin-bottom: 38px; }
 .zx-pricing-section-heading h2 { color: #f3f8fc; font-size: clamp(33px, 3.5vw, 47px); line-height: 1.15; letter-spacing: -.055em; font-weight: 600; margin: 0; }
 .zx-pricing-section-heading > p { max-width: 35ch; color: #a9bfcb; font-size: 14px; line-height: 1.8; margin: 0; }
-.zx-pricing-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 25px; }
+.zx-pricing-grid { display: grid; grid-template-columns: repeat(var(--zx-plan-cols, 2), minmax(0,1fr)); gap: 25px; }
 .zx-plan-card { padding: 36px 40px; border-radius: 24px; border: 1px solid #344b57; background: #101d25; min-width: 0; }
 .zx-plan-card--premium { border-color: #326e82; background: linear-gradient(135deg,#123443,#101f29 62%); }
 .zx-plan-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 32px; }
@@ -52,17 +52,17 @@
 .zx-comparison-table thead { background: #14252e; }
 .zx-comparison-table thead th { color: #eef7f9; font-size: 20px; letter-spacing: -.5px; font-weight: 600; }
 .zx-comparison-table thead th:first-child { width: 40%; font-size: 14px; letter-spacing: 0; color: #b9ced9; }
-.zx-comparison-table thead th:last-child { color: #7de9ff; background: #42dfff08; }
+.zx-comparison-table thead th.zx-comparison-featured { color: #7de9ff; background: #42dfff08; }
 .zx-comparison-table thead th > span { color: #7d9cae; font: 400 10px monospace; margin-right: 8px; }
 .zx-comparison-table tbody th { color: #d2e1e8; font-size: 13px; line-height: 1.65; font-weight: 500; }
 .zx-comparison-table tbody td { color: #b0c8d4; font-size: 12px; line-height: 1.65; }
-.zx-comparison-table tbody td:last-child { background: #42dfff05; }
+.zx-comparison-table tbody td.zx-comparison-featured { background: #42dfff05; }
 .zx-comparison-table tbody td > svg { display: inline-block; vertical-align: middle; color: #42dfff; margin-right: 7px; }
-.zx-comparison-table tbody td:last-child > svg { color: #42dfff; }
+.zx-comparison-table tbody td.zx-comparison-featured > svg { color: #42dfff; }
 .zx-comparison-table tfoot th { color: #b8ccd6; font-size: 12px; font-weight: 500; }
 .zx-comparison-table tfoot td, .zx-comparison-table tfoot th { border-bottom: 0; }
 .zx-comparison-table tfoot button { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 45px; padding: 10px 15px; border: 1px solid #496675; border-radius: 7px; background: #172f3c; color: #e7f8ff; font: 650 12px/1.4 var(--font-dm-sans), sans-serif; cursor: pointer; }
-.zx-comparison-table tfoot td:last-child button { background: #42dfff; color: #08212d; border-color: #42dfff; }
+.zx-comparison-table tfoot td.zx-comparison-featured button { background: #42dfff; color: #08212d; border-color: #42dfff; }
 .zx-pricing-quote { display: grid; grid-template-columns: .75fr 1.25fr; align-items: start; gap: 72px; padding-block: 100px 115px; scroll-margin-top: 90px; }
 .zx-pricing-quote-copy { padding-top: 15px; min-width: 0; }
 .zx-pricing-quote-copy h2 { color: #f3fafc; font-size: clamp(36px, 4vw, 52px); line-height: 1.15; letter-spacing: -.055em; font-weight: 600; margin: 0 0 25px; }
@@ -79,9 +79,46 @@
 .zx-quote-call > span { display: block; color: #9cb7c5; font-size: 12px; margin-bottom: 5px; }
 .zx-quote-call a { display: inline-flex; align-items: center; gap: 15px; min-height: 44px; color: #edf8fc; font-size: 17px; }
 .zx-quote-call a svg { color: #42dfff; }
+/* Live plans: any number of cards (1-4 per row), prices and the loading skeleton. */
+.zx-pricing-grid[data-count="1"] { --zx-plan-cols: 1; max-width: 640px; margin-inline: auto; }
+.zx-pricing-grid[data-count="3"] { --zx-plan-cols: 3; }
+.zx-pricing-grid[data-count="4"] { --zx-plan-cols: 4; }
+.zx-pricing-grid[data-count="3"] .zx-plan-card, .zx-pricing-grid[data-count="4"] .zx-plan-card { padding: 32px 28px; }
+.zx-pricing-grid[data-count="3"] .zx-plan-card h3, .zx-pricing-grid[data-count="4"] .zx-plan-card h3 { font-size: 34px; }
+.zx-plan-card h3 { overflow-wrap: anywhere; }
+.zx-plan-price { padding-top: 26px; }
+.zx-plan-price-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 26px; margin: 0 0 6px; }
+.zx-plan-mrp { color: #8fa8b5; font-size: 15px; }
+.zx-plan-save { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 10px; border: 1px solid #42dfff55; border-radius: 999px; background: #42dfff14; color: #8cecff; font-size: 11px; font-weight: 650; letter-spacing: .3px; }
+.zx-plan-offer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; margin: 0; }
+.zx-plan-offer strong { color: #f2f8f8; font-size: 48px; line-height: 1.1; letter-spacing: -2px; font-weight: 650; }
+.zx-plan-period { color: #9db3bf; font-size: 15px; }
+.zx-plan-note { color: #97b0be; font-size: 12px; line-height: 1.7; margin: 10px 0 0; }
+.zx-plan-button + ul { margin-top: 28px; }
+.zx-comparison-table[data-count="3"], .zx-comparison-table[data-count="4"] { min-width: 640px; }
+.zx-comparison-table[data-count="3"] thead th:first-child, .zx-comparison-table[data-count="4"] thead th:first-child { width: 28%; }
+.zx-comparison-price { display: block; color: #eef7f9; font-size: 16px; font-weight: 650; letter-spacing: -.3px; }
+.zx-comparison-mrp { display: block; color: #8fa8b5; }
+.zx-comparison-none { color: #6f8b99; }
+.zx-skeleton { display: block; height: 12px; width: 85%; margin-top: 12px; border-radius: 6px; background: #1a2d37; }
+.zx-skeleton--tiny { width: 22px; margin: 0; }
+.zx-skeleton--eyebrow { width: 40%; height: 9px; margin: 0; }
+.zx-skeleton--title { width: 55%; height: 40px; margin-top: 16px; }
+.zx-skeleton--short { width: 60%; }
+.zx-skeleton--price { width: 45%; height: 50px; margin-top: 34px; }
+.zx-skeleton--button { width: 100%; height: 53px; margin-top: 30px; border-radius: 8px; }
+.zx-skeleton--line { width: 70%; margin-top: 18px; }
+.zx-skeleton--button + .zx-skeleton--line { margin-top: 32px; }
+.zx-comparison-skeleton { display: grid; padding: 8px 25px; }
+.zx-comparison-skeleton > div { display: grid; grid-template-columns: 2fr 1.5fr 1.5fr; gap: 25px; padding: 18px 0; border-bottom: 1px solid #2b414b; }
+.zx-comparison-skeleton > div:last-child { border-bottom: 0; }
+.zx-comparison-skeleton .zx-skeleton { margin: 0; }
+@media(max-width:1200px) { .zx-pricing-grid[data-count="4"] { --zx-plan-cols: 2; } }
+@media(max-width:900px) { .zx-pricing-grid[data-count="3"] { --zx-plan-cols: 1; max-width: 640px; margin-inline: auto; } }
 @media(max-width:1050px) { .zx-pricing-shell { width: calc(100% - 48px); } .zx-pricing-hero { padding-top: 65px; } .zx-pricing-quote { gap: 38px; grid-template-columns: .75fr 1.25fr; } .zx-plan-card { padding: 28px; } }
 @media(max-width:800px) { .zx-pricing-hero { grid-template-columns: 1fr; gap: 25px; padding-block: 55px 40px; } .zx-pricing-hero-copy { max-width: 630px; } .zx-pricing-hero h1 { font-size: clamp(48px,8.5vw,69px); } .zx-pricing-hero-art { max-width: 700px; width: 100%; justify-self: center; margin: -10px 0 0; } .zx-pricing-hero-art img { width: 100%; max-width: 100%; margin: 0; } .zx-pricing-quote { grid-template-columns: 1fr; gap: 38px; padding-block: 65px 80px; } .zx-pricing-section-heading { align-items: start; flex-direction: column; gap: 20px; } .zx-pricing-section-heading > p { max-width: 55ch; } .zx-plan-card h3 { font-size: 36px; } .zx-plan-description { min-height: 105px; } .zx-comparison-table th, .zx-comparison-table td { padding: 18px; } }
 @media(max-width:600px) { .zx-pricing-shell { width: calc(100% - 36px); } .zx-pricing-hero { padding-block: 45px 30px; } .zx-pricing-hero h1 { font-size: clamp(39px,10.2vw,58px); } .zx-pricing-hero-copy > p:not(.zx-pricing-eyebrow) { font-size: 15px; } .zx-pricing-hero-actions { gap: 20px; } .zx-pricing-hero-proof { gap: 16px; } .zx-pricing-eyebrow { font-size: 9px; letter-spacing: 1.4px; } .zx-pricing-grid { grid-template-columns: 1fr; gap: 20px; } .zx-pricing-plans { padding-block: 42px 50px; } .zx-plan-card { padding: 27px 25px; border-radius: 19px; } .zx-plan-description { min-height: 0; } .zx-plan-quote { padding-top: 24px; } .zx-plan-top { margin-bottom: 26px; } .zx-pricing-comparison { padding-block: 55px; } .zx-comparison-scroll { border-radius: 13px; } .zx-comparison-table { table-layout: auto; } .zx-comparison-table th, .zx-comparison-table td { padding: 15px 10px; } .zx-comparison-table thead th { font-size: 14px; letter-spacing: -.2px; } .zx-comparison-table thead th:first-child { width: 35%; font-size: 11px; } .zx-comparison-table thead th > span { display: block; margin: 0 0 5px; font-size: 9px; } .zx-comparison-table tbody th { font-size: 11px; line-height: 1.6; } .zx-comparison-table tbody td { font-size: 10px; line-height: 1.6; } .zx-comparison-table tbody td > svg { display: block; margin: 0 0 4px; } .zx-comparison-table tfoot th { font-size: 10px; } .zx-comparison-table tfoot button { gap: 4px; padding: 10px 7px; font-size: 10px; flex-wrap: wrap; } .zx-comparison-table tfoot button svg { width: 12px; } .zx-comparison-table caption { padding: 15px; font-size: 10px; } }
+@media(max-width:600px) { .zx-plan-offer strong { font-size: 40px; } .zx-pricing-grid[data-count="3"] .zx-plan-card, .zx-pricing-grid[data-count="4"] .zx-plan-card { padding: 27px 25px; } .zx-comparison-table[data-count="3"] { min-width: 430px; } .zx-comparison-table[data-count="4"] { min-width: 530px; } .zx-comparison-price { font-size: 13px; } .zx-comparison-skeleton { padding: 4px 15px; } .zx-comparison-skeleton > div { gap: 12px; } }
 @media(prefers-reduced-motion:reduce) { .zx-plan-button { transition: none; } }
 
 /* The panoramic illustration is the hero's centerpiece at every viewport. */
@@ -97,6 +134,7 @@
 @media (prefers-reduced-motion: no-preference) {
   .zx-pricing-hero-art { animation: zx-pricing-art-enter calc(900ms / var(--zenx-motion-speed, 1.1)) cubic-bezier(.22,1,.36,1) both; }
   .zx-plan-card { transition: transform 300ms cubic-bezier(.22,1,.36,1), border-color 300ms, box-shadow 300ms; }
+  .zx-skeleton { animation: zx-pricing-skeleton 1.4s ease-in-out infinite alternate; }
   .zx-plan-card:focus-within { transform: translateY(-4px); border-color: #6ab8c8; box-shadow: 0 18px 42px #0005; }
   .zx-plan-card--premium:focus-within { border-color: #42dfff; }
   @media (hover: hover) {
@@ -104,4 +142,5 @@
     .zx-plan-card--premium:hover { border-color: #42dfff; }
   }
 }
+@keyframes zx-pricing-skeleton { from { opacity: .55; } to { opacity: 1; } }
 @keyframes zx-pricing-art-enter { from { opacity: 0; transform: translateY(20px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
