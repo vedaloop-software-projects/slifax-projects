@@ -164,6 +164,12 @@ export type CustomerSalesReportFilters = { from: Date; to: Date; page: number; p
 export type CustomerSalesSourceRow = SalesSourceRow & { customerId: bigint; customerName: string }
 
 export type DashboardData = {
+  restaurant?: {
+    dineIn: { count: number; amount: number }
+    takeAway: { count: number; amount: number }
+    active: { dineInCount: number; takeAwayCount: number; amount: number }
+    recentOrders: Array<{ id: string; reference: string; name: string; date: string; amount: number; status: 'Active' | 'Completed' | 'Cancelled' }>
+  }
   totalSales: number
   yesterdaySales: number
   salesPercentage: number
@@ -183,7 +189,7 @@ export type DashboardData = {
 export interface ReportStore {
   // Variant name (pack size) by variant id, for detail rows.
   variantNames?(clientId: bigint, variantIds: bigint[]): Promise<Map<string, string>>
-  dashboard(clientId: bigint, now: Date): Promise<DashboardData>
+  dashboard(clientId: bigint, now: Date, restaurant?: boolean): Promise<DashboardData>
   salesSource(clientId: bigint, filters: SalesReportFilters, limit: number): Promise<{ rows: SalesSourceRow[]; truncated: boolean }>
   reportVariants(clientId: bigint, itemCode: string): Promise<SalesReportOptions['variants']>
   salesOptions(clientId: bigint): Promise<SalesReportOptions>

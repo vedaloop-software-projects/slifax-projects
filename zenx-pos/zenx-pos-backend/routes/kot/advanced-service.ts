@@ -50,6 +50,7 @@ const billBuster = z.object({ schemeId: id, rewardIds: z.array(id).max(100) });
 const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   addMoreItems: object({
     tableSessionId: id,
+    waiterId: id.optional(),
     items: z.array(item).min(1).max(100),
     remarks: nullable,
   }),

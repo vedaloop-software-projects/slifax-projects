@@ -108,8 +108,8 @@ export class ReportService {
     return { variants: await this.store.reportVariants(account.client.id, parsed.data.itemCode) }
   }
 
-  async dashboard(account: Account) {
-    return this.store.dashboard(account.client.id, new Date())
+  async dashboard(account: Account, restaurant = false) {
+    return this.store.dashboard(account.client.id, new Date(), restaurant)
   }
 
   async sales(account: Account, input: unknown) {

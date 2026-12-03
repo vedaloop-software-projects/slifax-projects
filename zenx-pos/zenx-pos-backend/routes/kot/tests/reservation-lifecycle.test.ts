@@ -11,6 +11,7 @@ function restaurant() {
   type Row = Record<string, any>;
   const bookings: Row[] = [];
   const sessions: Row[] = [];
+  const kots: Row[] = [];
   const tables = [1n, 2n].map(id => ({ id, capacity: 6, table_under_maintenance: 0, floor_id: 1n, table_type_id: 1n }));
   let policy = { ...defaultDiningPolicy };
   let locks = 0;
@@ -57,16 +58,24 @@ function restaurant() {
     reservationDiningSettings: { findUnique: async () => ({ policy }) },
     tableReservations: collection(bookings),
     tableSessions: collection(sessions),
-    kotMast: { updateMany: async () => ({ count: 1 }) },
+    kotMast: { ...collection(kots), count: async ({ where }: Row) => kots.filter(row => matches(row, where)).length },
+    kotTran: collection([]),
+    products: collection([]),
+    productVariants: collection([]),
+    clientUsers: collection([
+      { id: 10n, client_id: 7n, role_id: 1, name: "Mira", status: 1, trash: 0 },
+      { id: 11n, client_id: 8n, role_id: 2, name: "Other tenant", status: 1, trash: 0 },
+    ]),
+    clientRoles: collection([{ id: 1n, client_id: 7n, role_title: "Waiter", status: 1, trash: 0 }]),
     tables: { findFirst: async ({ where }: Row) => tables.find(table => table.id === where.id) ?? null,
       findMany: async () => tables },
     floors: { findMany: async () => [] },
     tableTypes: { findMany: async () => [] },
     dayCloseDetails: { findFirst: async () => null },
-    customers: { findFirst: async () => ({ id: 9n }) },
+    customers: { findFirst: async () => ({ id: 9n, customer_name: "Guest", mobile: "9876543210" }) },
   };
   return {
-    store: new PrismaKotStore(database as never), bookings, sessions,
+    store: new PrismaKotStore(database as never), bookings, sessions, kots,
     customize: (next: Partial<typeof defaultDiningPolicy>) => { policy = { ...policy, ...next }; },
     lockCount: () => locks,
   };
@@ -128,6 +137,32 @@ test("walk-in exactly fits before a hold, overrun preserves occupancy, payment r
   assert.equal(sessions.length, 2);
 });
 
+test("a custom hold length agrees across table layout, walk-in enforcement, and reservation check-in", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: instant("12:40") });
+  const { store, customize, sessions } = restaurant();
+  customize({ holdMinutes: 25, diningMinutes: 45, cleaningMinutes: 10, allowEarlyCheckIn: false });
+  assert.equal(await store.createReservation(account, booking("14:00")), "created");
+  const table = async () => (await store.layout(7n, {}, 10)).rows.find(row => row.tableId === 1);
+  const walkIn = { tableId: 1n, persons: 2, items: [], remarks: null };
+  const early = await table();
+  assert.equal(early?.statusName, "Available");
+  assert.equal(early?.walkInAllowed, true);
+  assert.equal(early?.nextReservation?.holdFrom.toISOString(), instant("13:35").toISOString());
+
+  t.mock.timers.setTime(+instant("12:41"));
+  assert.equal((await table())?.walkInAllowed, false);
+  assert.equal(await store.startSession(account, walkIn), "reserved");
+  t.mock.timers.setTime(+instant("13:35"));
+  assert.equal((await table())?.statusName, "Reserved");
+  assert.equal(await store.startSession(account, walkIn), "reserved");
+  assert.equal(await store.startSession(account, request(1n)), "early");
+  t.mock.timers.setTime(+instant("14:00"));
+  const checkedIn = await store.startSession(account, request(1n));
+  assert.equal(typeof checkedIn, "object");
+  assert.equal((await table())?.statusName, "Occupied");
+  assert.equal(sessions.length, 1);
+});
+
 test("early check-in, grace expiry, hold extension, cancellation, and automatic no-show", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: instant("12:00") });
   const { store, customize, bookings } = restaurant();
@@ -173,4 +208,30 @@ test("table moves retain the dining session and respect the destination booking"
   assert.equal(sessions[0]?.table_id, 2n);
   assert.equal(bookings[0]?.table_id, 2n);
   assert.equal(await store.createReservation(account, booking("15:00", 2n)), "conflict");
+});
+
+
+test("previous-day pending KOTs stay visible and session details carry tenant-scoped customer and waiter data", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: instant("12:00") });
+  const { store, sessions, kots } = restaurant();
+  const input = {
+    tableId: 1n, items: [], remarks: null, persons: 2,
+    customerName: "Guest", customerMobile: "9876543210",
+  };
+  assert.deepEqual(await store.listWaiters(7n, 20), { rows: [{ id: 10, name: "Mira" }], truncated: false });
+  assert.equal(await store.startSession(account, { ...input, waiterId: 11n }), "waiter_missing");
+  assert.equal(sessions.length, 0);
+  const result = await store.startSession(account, { ...input, waiterId: 10n });
+  assert.notEqual(typeof result, "string");
+  assert.equal(sessions[0]?.waiter_id, 10n);
+  assert.equal(await store.assignWaiter(account, 1n, 11n), "waiter_missing");
+  assert.equal(await store.assignWaiter(account, 99n, 10n), "session_missing");
+  assert.equal(await store.assignWaiter(account, 1n, 10n), "updated");
+  const createdAt = new Date("2026-12-01T12:00:00Z");
+  kots.push({ id: 15n, client_id: 7n, table_session_id: 1n, kot_no: "3", kot_status: 1, created_at: createdAt });
+  const all = await store.allSessions(7n, undefined, 20);
+  assert.equal(all.rows[0]?.kots[0]?.createdAt, createdAt.toISOString());
+  assert.equal(all.rows[0]?.kots[0]?.kotStatus, 1);
+  assert.equal(all.rows[0]?.customerName, "Guest");
+  assert.equal(all.rows[0]?.waiterName, "Mira");
 });

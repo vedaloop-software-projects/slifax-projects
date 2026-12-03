@@ -190,9 +190,13 @@ test('checkout saves both KOT rounds as one paid bill and leaves table release t
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     kotTempTran: { findMany: async () => lines, deleteMany: async () => ({ count: 2 }) },
     tableSessions: {
-      findFirst: async () => sessionOpen ? { id: 1n, table_id: 5n, customer_id: null } : null,
+      findFirst: async () => sessionOpen ? { id: 1n, table_id: 5n, customer_id: 12n, waiter_id: 10n } : null,
       update: async ({ data }: { data: Record<string, unknown> }) => { closedSession = data; },
     },
+    customers: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.deepEqual(where, { id: 12n, client_id: account.client.id, status: 1, trash: 0 });
+      return { id: 12n, customer_name: 'Asha' };
+    } },
     tables: { update: async () => { assert.fail('Checkout should not change the table master.'); } },
     kotMast: { findMany: async () => [{ id: 1n }, { id: 2n }], updateMany: async () => ({ count: 2 }) },
     kotTran: { findMany: async () => lines },
@@ -220,6 +224,8 @@ test('checkout saves both KOT rounds as one paid bill and leaves table release t
   });
   assert.equal((result as { billNumber: string }).billNumber, '9');
   assert.equal(header?.table_session_id, 1n);
+  assert.equal(header?.customer_id, 12n);
+  assert.equal(header?.waiter_id, 10n);
   assert.deepEqual(savedLines.map(line => line.bill_no), ['9', '9']);
   assert.deepEqual(savedPayments.map(payment => payment.amount), [100, 83.75]);
   assert.equal(closedSession?.session_status, 2);
@@ -323,13 +329,30 @@ test('KDS item updates persist ticket status for table history', async () => {
   await assert.rejects(update('updateKotItemReady', 2), /status changed/);
 });
 
-test('a second KOT uses the same business date for lookup and save', async () => {
+test('a second KOT keeps the session, current waiter, canonical price, and kitchen note', async () => {
   let lookupDate: Date | undefined;
   let savedItem: Record<string, unknown> | undefined;
+  let sessionWaiterWrite: bigint | undefined;
+  const clientId = account.client.id;
   const database = {
     $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
-    tableSessions: { findFirst: async () => ({ id: 1n, table_id: 5n, waiter_id: 3n }) },
+    tableSessions: {
+      findFirst: async () => ({ id: 1n, table_id: 5n, waiter_id: 3n }),
+      updateMany: async ({ where, data }: { where: { id: bigint; client_id: bigint }; data: { waiter_id: bigint } }) => {
+        assert.deepEqual(where, { id: 1n, client_id: clientId });
+        sessionWaiterWrite = data.waiter_id;
+        return { count: 1 };
+      },
+    },
+    clientUsers: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.deepEqual(where, { id: 10n, client_id: clientId, status: 1, trash: 0 });
+      return { id: 10n, name: 'Mira', role_id: 2 };
+    } },
+    clientRoles: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.deepEqual(where, { id: 2n, client_id: clientId, status: 1, trash: 0 });
+      return { role_title: 'Waiter' };
+    } },
     products: { findMany: async () => [{ id: 1n }] },
     productVariants: { findMany: async () => [{ id: 2n, product_id: 1n, dine_in_price: 100 }] },
     kotMast: {
@@ -338,21 +361,28 @@ test('a second KOT uses the same business date for lookup and save', async () =>
         lookupDate = where.kot_date;
         return { kot_no: '1' };
       },
-      create: async ({ data }: { data: { kot_date: Date; kot_no: string; table_session_id: bigint } }) => {
+      create: async ({ data }: { data: { kot_date: Date; kot_no: string; table_session_id: bigint; waiter_id: bigint } }) => {
         assert.equal(data.kot_date.toISOString(), lookupDate?.toISOString());
         assert.equal(data.kot_date.getUTCHours(), 0);
         assert.equal(data.table_session_id, 1n);
+        assert.equal(data.waiter_id, 10n);
         return { id: 9n, kot_no: data.kot_no };
       },
     },
     kotTran: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => { savedItem = data[0]; } },
   };
   const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
-  const result = await store.execute('addMoreItems', account, {
-    tableSessionId: 1, items: [{ productId: 1, variantId: 2, qty: 1, price: 100 }],
+  const service = new KotAdvancedService(store, new Auth());
+  const result = await service.execute('addMoreItems', account, {
+    tableSessionId: 1, waiterId: 10,
+    items: [{ productId: 1, variantId: 2, qty: 2, price: 95, remarks: 'No sugar' }],
   });
   assert.deepEqual(result, { id: 9n, kotNumber: '2' });
+  assert.equal(sessionWaiterWrite, 10n);
   assert.equal(savedItem?.kot_id, 9n);
+  assert.equal(savedItem?.price, 100);
+  assert.equal(savedItem?.amount, 200);
+  assert.equal(savedItem?.remarks, 'No sugar');
 });
 const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},applyKotItemDiscount:{lineId:2,tableSessionId:null,discountPercentage:10},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
 test('advanced KOT operations validate and enforce server permissions',async()=>{const store=new Store(),service=new KotAdvancedService(store,new Auth());for(const operation of advancedKotOperations)assert.deepEqual(await service.execute(operation,account,valid[operation]),{operation});assert.deepEqual(store.calls,advancedKotOperations)});

@@ -14,7 +14,7 @@ export class PrismaReportStore implements ReportStore {
   private readonly prisma: PrismaClient
   constructor(prisma: PrismaClient) { this.prisma = prisma }
 
-  async dashboard(clientId: bigint, now: Date): Promise<DashboardData> {
+  async dashboard(clientId: bigint, now: Date, restaurant = false): Promise<DashboardData> {
     // Days follow the tenant's timezone; the container clock runs on UTC.
     const today = zonedParts(now), year = Number(today.year), month = Number(today.month), day = Number(today.day)
     const startToday = zonedTime(year, month, day), endToday = new Date(zonedTime(year, month, day + 1).getTime() - 1)
@@ -26,11 +26,15 @@ export class PrismaReportStore implements ReportStore {
     // match the SELECT expression to it and rejects the query.
     const dbZone = process.env.DB_TIMEZONE ?? '+05:30', tenantZone = zoneOffsetText(now)
     type SeriesRow = { period_type: string; period_key: string; total: Prisma.Decimal | number }
+    const salesSource = restaurant
+      ? Prisma.sql`SELECT bill_date, grand_total AS net_amount FROM kot_bill_mast WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
+          UNION ALL SELECT bill_date, grand_total FROM kot_prev_bill_mast WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}`
+      : Prisma.sql`SELECT bill_date, net_amount FROM bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
+          UNION ALL SELECT bill_date, net_amount FROM prev_bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}`
     const seriesPromise = this.prisma.$queryRaw<SeriesRow[]>(Prisma.sql`
       WITH sales AS (
-        SELECT bill_date, CONVERT_TZ(bill_date, ${dbZone}, ${tenantZone}) AS local_date, net_amount FROM bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
-        UNION ALL
-        SELECT bill_date, CONVERT_TZ(bill_date, ${dbZone}, ${tenantZone}), net_amount FROM prev_bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
+        SELECT bill_date, CONVERT_TZ(bill_date, ${dbZone}, ${tenantZone}) AS local_date, net_amount
+        FROM (${salesSource}) AS bills
       )
       SELECT 'weekly' AS period_type, DATE_FORMAT(local_date, '%Y-%m-%d') AS period_key, SUM(net_amount) AS total FROM sales WHERE bill_date >= ${weekStart} GROUP BY DATE_FORMAT(local_date, '%Y-%m-%d')
       UNION ALL
@@ -76,6 +80,22 @@ export class PrismaReportStore implements ReportStore {
     const totalIncome = expenseRows.filter((row) => row.expense_type === 1).reduce((sum, row) => sum + Number(row.amount), 0), totalExpense = expenseRows.filter((row) => row.expense_type === 2).reduce((sum, row) => sum + Number(row.amount), 0)
     const seriesMap = new Map(series.map((row) => [`${row.period_type}:${row.period_key}`, Number(row.total)]))
     const weekDays = Array.from({ length: 7 }, (_, index) => new Date(Date.UTC(year, month - 1, day - 6 + index))), months = Array.from({ length: 12 }, (_, index) => index), years = Array.from({ length: 4 }, (_, index) => year - 3 + index)
+    let restaurantFields: Partial<DashboardData> = {}
+    if (restaurant) {
+      const { paymentSummary, ...orders } = await this.restaurantDashboard(clientId, startToday, endToday)
+      const sales = orders.dineIn.amount + orders.takeAway.amount
+      const yesterdayKey = new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10)
+      const previousSales = seriesMap.get(`weekly:${yesterdayKey}`) ?? 0
+      restaurantFields = {
+        restaurant: orders,
+        totalSales: sales,
+        yesterdaySales: previousSales,
+        salesPercentage: previousSales ? Math.round((sales - previousSales) * 10_000 / previousSales) / 100 : 0,
+        totalBills: orders.dineIn.count + orders.takeAway.count,
+        paymentSummary,
+        collectionSummary: { sales, income: totalIncome, expenses: totalExpense, netProfit: sales + totalIncome - totalExpense },
+      }
+    }
     return {
       totalSales, yesterdaySales, salesPercentage: yesterdaySales ? Math.round((totalSales - yesterdaySales) * 10_000 / yesterdaySales) / 100 : 0, totalBills: currentSales.length + archivedSales.length,
       paymentSummary: [...paymentTotals].map(([paymentModeId, amount]) => ({ paymentModeId: safe(paymentModeId), paymentMode: modeNames.get(paymentModeId) ?? 'Unknown', amount })),
@@ -86,6 +106,100 @@ export class PrismaReportStore implements ReportStore {
         yearly: years.map((year) => ({ label: String(year), value: seriesMap.get(`yearly:${year}`) ?? 0 })),
       },
       recentOrders: recent.map((bill) => ({ id: `${bill.bill_date.toISOString()}-${bill.bill_num}-${bill.id}`, bill: String(bill.bill_num), qty: quantities.get(key(bill.bill_num, bill.bill_date)) ?? 0, amount: Number(bill.net_amount), payment: [...(paymentsByBill.get(key(bill.bill_num, bill.bill_date)) ?? [])].join(', ') || 'Unpaid', name: bill.customer_id ? customerNames.get(bill.customer_id) ?? 'Customer' : 'Walk-in Customer', type: bill.bill_mode === 4 ? 'Refund' : 'Sale', date: bill.bill_date.toISOString() })),
+      ...restaurantFields,
+    }
+  }
+
+  private async restaurantDashboard(clientId: bigint, start: Date, end: Date) {
+    const billGroups = {
+      by: ['bill_type'],
+      where: { client_id: clientId, bill_date: { gte: start, lte: end }, bill_mode: 1 },
+      _count: { _all: true },
+      _sum: { grand_total: true },
+    } satisfies Prisma.KotBillMastGroupByArgs
+    const recentBills = {
+      where: { client_id: clientId, bill_date: billGroups.where.bill_date, bill_mode: { in: [1, 5] } },
+      orderBy: [{ bill_date: 'desc' as const }, { id: 'desc' as const }],
+      take: 10,
+      select: { id: true, bill_no: true, bill_date: true, bill_type: true, grand_total: true, bill_mode: true },
+    } satisfies Prisma.KotBillMastFindManyArgs
+    type OpenOrder = { id: bigint; date: Date | null; amount: Prisma.Decimal }
+    type Collection = { paymentModeId: bigint; paymentMode: string | null; amount: Prisma.Decimal }
+    const [current, archived, dineInOpen, takeAwayOpen, currentRecent, archivedRecent, collections] = await this.prisma.$transaction([
+      this.prisma.kotBillMast.groupBy(billGroups),
+      this.prisma.kotPrevBillMast.groupBy(billGroups),
+      this.prisma.$queryRaw<OpenOrder[]>`
+        SELECT s.id, MAX(COALESCE(k.created_at, s.checkin_time)) AS date, SUM(l.amount) AS amount
+        FROM table_sessions s
+        JOIN kot_mast k ON k.table_session_id = s.id AND k.client_id = s.client_id
+        JOIN kot_tran l ON l.kot_id = k.id AND l.client_id = s.client_id
+        WHERE s.client_id = ${clientId} AND s.session_status = 1 AND s.checkout_time IS NULL
+          AND k.kot_status <> 5 AND l.item_status <> 5
+        GROUP BY s.id
+      `,
+      this.prisma.$queryRaw<OpenOrder[]>`
+        SELECT user_id AS id, MAX(COALESCE(updated_at, created_at)) AS date, SUM(amount - discount_amount) AS amount
+        FROM kot_temp_tran
+        WHERE client_id = ${clientId} AND table_session_id IS NULL
+        GROUP BY user_id
+      `,
+      this.prisma.kotBillMast.findMany(recentBills),
+      this.prisma.kotPrevBillMast.findMany(recentBills),
+      this.prisma.$queryRaw<Collection[]>`
+        SELECT p.payment_mode_id AS paymentModeId, m.payment_mode AS paymentMode,
+          SUM(CASE WHEN p.tendered_change = 2 THEN -p.amount ELSE p.amount END) AS amount
+        FROM kot_bill_payments p
+        LEFT JOIN payment_modes m ON m.id = p.payment_mode_id AND m.client_id = p.client_id
+        WHERE p.client_id = ${clientId} AND p.bill_date BETWEEN ${start} AND ${end}
+          AND (
+            EXISTS (SELECT 1 FROM kot_bill_mast b
+              WHERE b.client_id = p.client_id AND b.bill_no = p.bill_no AND b.bill_date = p.bill_date AND b.bill_mode = 1)
+            OR EXISTS (SELECT 1 FROM kot_prev_bill_mast b
+              WHERE b.client_id = p.client_id AND b.bill_no = p.bill_no AND b.bill_date = p.bill_date AND b.bill_mode = 1)
+          )
+        GROUP BY p.payment_mode_id, m.payment_mode
+      `,
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+    const dineIn = { count: 0, amount: 0 }
+    const takeAway = { count: 0, amount: 0 }
+    for (const group of [...current, ...archived]) {
+      const totals = group.bill_type === 2 ? takeAway : dineIn
+      totals.count += group._count._all
+      totals.amount += Number(group._sum.grand_total ?? 0)
+    }
+    const openOrders = (orders: OpenOrder[], label: string) => orders.map(order => ({
+      id: `${label}-${order.id}`,
+      reference: String(order.id),
+      name: label,
+      date: order.date?.toISOString() ?? '',
+      amount: Number(order.amount),
+      status: 'Active' as const,
+    }))
+    const billedOrders = (bills: typeof currentRecent, source: string) => bills.map(bill => ({
+      id: `${source}-${bill.id}`,
+      reference: bill.bill_no,
+      name: bill.bill_type === 2 ? 'Take Away' : 'Dine In',
+      date: bill.bill_date.toISOString(),
+      amount: Number(bill.grand_total),
+      status: bill.bill_mode === 5 ? 'Cancelled' as const : 'Completed' as const,
+    }))
+    const activeOrders = [...openOrders(dineInOpen, 'Dine In'), ...openOrders(takeAwayOpen, 'Take Away')]
+    return {
+      paymentSummary: collections.map(row => ({
+        paymentModeId: safe(row.paymentModeId),
+        paymentMode: row.paymentMode ?? 'Unknown',
+        amount: Number(row.amount),
+      })),
+      dineIn,
+      takeAway,
+      active: {
+        dineInCount: dineInOpen.length,
+        takeAwayCount: takeAwayOpen.length,
+        amount: activeOrders.reduce((total, order) => total + order.amount, 0),
+      },
+      recentOrders: [...activeOrders, ...billedOrders(currentRecent, 'current'), ...billedOrders(archivedRecent, 'archived')]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 10),
     }
   }
 
