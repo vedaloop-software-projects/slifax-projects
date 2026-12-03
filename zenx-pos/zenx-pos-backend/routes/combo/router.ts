@@ -187,17 +187,20 @@ export function createComboRouter(
     >`${fields} ${catalog(clientId, flag)} AND v.id IN (${Prisma.join(ids)})`;
     return new Map(rows.map((row) => [row.variantId, row]));
   }
-  function summary(row: Prisma.CombosGetPayload<object>) {
+  function summary(
+    row: Prisma.CombosGetPayload<object>,
+    parent?: { name: string | null; image: string | null },
+  ) {
     return {
       id: String(row.id),
       parentVariantId: String(row.parent_variant_id),
-      comboName: row.name,
+      comboName: parent?.name ?? row.name,
       comboType: row.combo_type,
       description: row.description,
       status: row.status,
       sellingPrice: row.selling_price.toFixed(2),
       originalPrice: row.original_price?.toFixed(2) ?? null,
-      image: imageUrl(row.image_path),
+      image: imageUrl(row.image_path ?? parent?.image ?? null),
     };
   }
   async function detail(tx: Db, clientId: bigint, comboId: bigint) {
@@ -226,8 +229,7 @@ export function createComboRouter(
     ]);
     const parent = products.get(row.parent_variant_id);
     return {
-      ...summary(row),
-      image: imageUrl(row.image_path ?? parent?.image ?? null),
+      ...summary(row, parent),
       parent: parent ? variant(parent) : null,
       menuItems: [...products.values()]
         .filter((option) => option.variantId !== row.parent_variant_id)
@@ -253,23 +255,23 @@ export function createComboRouter(
       paging.extend({ type: types.optional(), status: statuses.optional() }),
       request.body,
     );
-    const where = {
-      client_id: account.client.id,
-      live: 1,
-      combo_type: query.type,
-      status: query.status,
-      ...(query.search ? { name: { contains: query.search } } : {}),
-    };
+    const term = `%${query.search.replace(/[!%_]/g, (char) => `!${char}`)}%`;
+    const matchingCombos = Prisma.sql`FROM combos c
+      LEFT JOIN product_variants v ON v.id = c.parent_variant_id AND v.client_id = c.client_id
+      LEFT JOIN products p ON p.id = v.product_id AND p.client_id = v.client_id
+      WHERE c.client_id = ${account.client.id} AND c.live = 1
+      ${query.type === undefined ? Prisma.empty : Prisma.sql`AND c.combo_type = ${query.type}`}
+      ${query.status === undefined ? Prisma.empty : Prisma.sql`AND c.status = ${query.status}`}
+      ${query.search ? Prisma.sql`AND COALESCE(p.product_full_name, c.name) LIKE ${term} ESCAPE '!'` : Prisma.empty}`;
     return db.$transaction(async (tx) => {
-      const total = await tx.combos.count({ where });
+      const [count] = await tx.$queryRaw<{ total: bigint }[]>`SELECT COUNT(*) AS total ${matchingCombos}`;
+      const total = Number(count.total);
       const lastPage = Math.max(1, Math.ceil(total / query.pageSize));
       const page = Math.min(query.page, lastPage);
-      const rows = await tx.combos.findMany({
-        where,
-        orderBy: { id: "desc" },
-        skip: (page - 1) * query.pageSize,
-        take: query.pageSize,
-      });
+      const rows = await tx.$queryRaw<
+        (Prisma.CombosGetPayload<object> & { parentName: string | null; parentImage: string | null })[]
+      >`SELECT c.*, p.product_full_name AS parentName, p.product_image AS parentImage ${matchingCombos}
+          ORDER BY c.id DESC LIMIT ${query.pageSize} OFFSET ${(page - 1) * query.pageSize}`;
       const ids = rows.map((row) => row.id);
       const itemCounts = await tx.comboFixedItems.groupBy({
         by: ["combo_id"],
@@ -281,17 +283,9 @@ export function createComboRouter(
         where: { combo_id: { in: ids } },
         _count: { _all: true },
       });
-      const parents = await variants(
-        tx,
-        account.client.id,
-        rows.map((row) => row.parent_variant_id),
-      );
       return {
         rows: rows.map((row) => ({
-          ...summary(row),
-          image: imageUrl(
-            row.image_path ?? parents.get(row.parent_variant_id)?.image ?? null,
-          ),
+          ...summary(row, { name: row.parentName, image: row.parentImage }),
           contentsCount:
             row.combo_type === "fixed"
               ? (itemCounts.find((count) => count.combo_id === row.id)?._sum

@@ -1,4 +1,5 @@
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
+import { findActiveWaiter } from "./waiter.ts";
 import { lockDining, occupiedSessions } from "./dining-lock.ts";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { businessCalendarDay, businessDayRange } from "../system/business-time.ts";
@@ -774,6 +775,36 @@ export class PrismaKotStore implements KotStore {
     }, { isolationLevel: "ReadCommitted" });
   }
 
+  async listWaiters(clientId: bigint, limit: number) {
+    const roles = await this.p.clientRoles.findMany({
+      where: { client_id: clientId, status: 1, trash: 0 },
+      select: { id: true, role_title: true },
+    });
+    const roleIds = roles.filter(role => role.role_title?.trim().toLowerCase() === "waiter").map(role => Number(role.id));
+    if (!roleIds.length) return { rows: [], truncated: false };
+    const waiters = await this.p.clientUsers.findMany({
+      where: { client_id: clientId, role_id: { in: roleIds }, status: 1, trash: 0 },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+      select: { id: true, name: true },
+      take: limit + 1,
+    });
+    return { rows: waiters.slice(0, limit).map(waiter => ({ id: n(waiter.id), name: waiter.name })), truncated: waiters.length > limit };
+  }
+
+  async assignWaiter(a: Account, sessionId: bigint, waiterId: bigint) {
+    return this.p.$transaction(async tx => {
+      const clientId = a.client.id;
+      await lockDining(tx, clientId);
+      const waiter = await findActiveWaiter(tx, clientId, waiterId);
+      if (!waiter) return "waiter_missing" as const;
+      const result = await tx.tableSessions.updateMany({
+        where: { id: sessionId, client_id: clientId, session_status: 1, checkout_time: null },
+        data: { waiter_id: waiter.id, updated_by: a.user.id, updated_at: new Date() },
+      });
+      return result.count ? "updated" as const : "session_missing" as const;
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
   async startSession(
     a: Account,
     i: {
@@ -781,6 +812,7 @@ export class PrismaKotStore implements KotStore {
       tableId?: bigint;
       requestKey?: string;
       arrivalConfirmed?: boolean;
+      waiterId?: bigint;
       customerName?: string;
       customerMobile?: string;
       persons?: number;
@@ -834,6 +866,9 @@ export class PrismaKotStore implements KotStore {
         if (await this.seatingConflict(tx, clientId, tableId, now, addMinutes(now, duration + policy.cleaningMinutes), reservation?.id))
           return "reserved";
         if (i.items.length && !(await this.validItems(tx, clientId, i.items))) return "product_missing";
+        const waiter = i.waiterId ? await findActiveWaiter(tx, clientId, i.waiterId) : null;
+        if (i.waiterId && !waiter) return "waiter_missing";
+        const waiterId = waiter?.id ?? a.user.id;
         if (reservation) {
           await tx.tableReservations.update({
             where: { id: reservation.id },
@@ -851,7 +886,7 @@ export class PrismaKotStore implements KotStore {
             data: {
               client_id: clientId,
               table_id: tableId,
-              waiter_id: a.user.id,
+              waiter_id: waiterId,
               customer_id: customer ? customer.id : null,
               reservation_id: reservation?.id ?? null,
               session_status: 1,
@@ -878,7 +913,7 @@ export class PrismaKotStore implements KotStore {
               kot_date: kotDate,
               table_session_id: session.id,
               table_id: tableId,
-              waiter_id: a.user.id,
+              waiter_id: waiterId,
               kot_status: 1,
               remarks: i.remarks,
               created_by: a.user.id,
@@ -1041,6 +1076,7 @@ export class PrismaKotStore implements KotStore {
       noOfPersons: s.guest_count ?? reservation?.no_of_persons ?? null,
       reservationId: reservation ? n(reservation.id) : null,
       reservationTime: reservation?.reservation_time ?? null,
+      waiterId: s.waiter_id == null ? null : n(s.waiter_id),
       waiterName: waiter?.name ?? null,
       kots: kots.map((k) => ({
         kotId: n(k.id),
