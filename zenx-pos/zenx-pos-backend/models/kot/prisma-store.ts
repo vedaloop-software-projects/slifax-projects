@@ -30,7 +30,22 @@ export class PrismaKotStore implements KotStore {
         },
         orderBy: { sub_category_name: "asc" },
       });
+    const counts = await this.p.$queryRaw<
+      { categoryId: bigint | null; productCount: bigint }[]
+    >`
+      SELECT p.category_id AS categoryId, COUNT(*) AS productCount
+      FROM products p
+      WHERE p.client_id = ${c} AND p.status = 1 AND p.trash = 0
+        AND EXISTS (
+          SELECT 1 FROM product_variants v
+          WHERE v.product_id = p.id AND v.client_id = p.client_id
+            AND v.status = 1 AND v.trash = 0
+        )
+      GROUP BY p.category_id
+    `;
+    const productCounts = new Map(counts.map((row) => [row.categoryId, n(row.productCount)]));
     return {
+      totalProductCount: counts.reduce((total, row) => total + n(row.productCount), 0),
       rows: rows
         .slice(0, l)
         .map((x) => ({
@@ -38,6 +53,7 @@ export class PrismaKotStore implements KotStore {
           categoryCode: x.category_code,
           categoryName: x.category_name,
           printerPath: x.printer_path,
+          productCount: productCounts.get(x.id) ?? 0,
           subCategoryCount: subs.filter((y) => y.category_id === x.id).length,
           subCategories: subs
             .filter((y) => y.category_id === x.id)

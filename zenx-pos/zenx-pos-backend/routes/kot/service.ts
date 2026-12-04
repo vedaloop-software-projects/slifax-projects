@@ -99,9 +99,10 @@ export class KotService {
       );
     return x;
   }
-  async categories(a: Account) {
+  async categories(a: Account, includeTotal = false) {
     await this.auth(a, "view");
-    return this.bound(await this.s.categories(a.client.id, this.limit)).rows;
+    const { rows, totalProductCount } = this.bound(await this.s.categories(a.client.id, this.limit));
+    return includeTotal ? { rows, totalProductCount } : rows;
   }
   async products(a: Account, b: unknown) {
     await this.auth(a, "view");
