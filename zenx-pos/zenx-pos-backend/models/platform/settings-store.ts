@@ -1,7 +1,8 @@
 import type { PrismaClient } from '@prisma/client'
 import type { PlatformSettingsStore } from './contracts.ts'
 
-export const platformSettingDefaults: Record<string, string> = { renewal_grace_days: '7', max_devices_per_user: '1', whatsapp_price_paise: '100' }
+// plan_price_display: show (prices on plan cards), contact (plans without prices, "Contact us") or hidden (no plans shown).
+export const platformSettingDefaults: Record<string, string> = { renewal_grace_days: '7', max_devices_per_user: '1', whatsapp_price_paise: '100', whatsapp_monthly_quota: '0', ai_daily_credits: '50', plan_price_display: 'show' }
 const CACHE_MS = 60_000
 
 export class PrismaPlatformSettingsStore implements PlatformSettingsStore {

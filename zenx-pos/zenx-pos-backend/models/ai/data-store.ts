@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { zoneOffsetText } from '../system/business-time.ts'
+import { DEFAULT_AI_DAILY_CREDITS } from './credits.ts'
 
 // What ZenxPOS AI reads. Sales come from both retail bills (bill_master / bill_tran and
 // their prev_ archives) and restaurant bills (kot_bill_mast / kot_bill_tran and archives).
@@ -47,7 +48,12 @@ export class PrismaAiDataStore implements AiDataStore {
 
   async dailyCredits(clientId: bigint) {
     const row = await this.prisma.users.findUnique({ where: { id: clientId }, select: { ai_daily_credits: true } })
-    return row?.ai_daily_credits ?? 0
+    if (!row) return 0
+    if (row.ai_daily_credits !== null) return row.ai_daily_credits
+    // No store value: the platform default set in super admin.
+    const setting = await this.prisma.platformSettings.findUnique({ where: { setting_key: 'ai_daily_credits' }, select: { setting_value: true } })
+    const value = Number(setting?.setting_value)
+    return setting && Number.isInteger(value) && value >= 0 ? value : DEFAULT_AI_DAILY_CREDITS
   }
 
   async itemDays(clientId: bigint, from: Date, now: Date, variantIds?: number[]) {

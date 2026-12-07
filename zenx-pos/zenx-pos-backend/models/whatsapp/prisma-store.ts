@@ -29,6 +29,12 @@ export class PrismaWhatsAppStore implements WhatsAppStore {
     return Number.isInteger(value) && value > 0 ? value : DEFAULT_PRICE_PAISE
   }
 
+  async defaultMonthlyQuota() {
+    const row = await this.prisma.platformSettings.findUnique({ where: { setting_key: 'whatsapp_monthly_quota' }, select: { setting_value: true } })
+    const value = Number(row?.setting_value)
+    return Number.isInteger(value) && value >= 0 ? value : 0
+  }
+
   private async countFree(db: Tx | PrismaClient, clientId: bigint, month: Month, holdSince: Date) {
     const [active, held] = await Promise.all([
       db.whatsappMessages.count({ where: { client_id: clientId, charge: 'free', status: { in: ACTIVE }, created_at: { gte: month.gte, lt: month.lt } } }),
@@ -61,7 +67,7 @@ export class PrismaWhatsAppStore implements WhatsAppStore {
       const client = await tx.users.findFirst({ where: { id: input.clientId, trash: 0 }, select: { whatsapp_monthly_quota: true, whatsapp_price_paise: true, whatsapp_wallet_paise: true } })
       if (!client) throw new Error('Client not found.')
       const freeUsed = await this.countFree(tx, input.clientId, input.month, input.holdSince)
-      const plan = planSend({ recipients: input.recipients.length, quota: client.whatsapp_monthly_quota, freeUsed, pricePaise: client.whatsapp_price_paise ?? input.defaultPricePaise, walletPaise: Number(client.whatsapp_wallet_paise), mode: input.mode, expectedAmountPaise: input.expectedAmountPaise })
+      const plan = planSend({ recipients: input.recipients.length, quota: client.whatsapp_monthly_quota ?? input.defaultMonthlyQuota, freeUsed, pricePaise: client.whatsapp_price_paise ?? input.defaultPricePaise, walletPaise: Number(client.whatsapp_wallet_paise), mode: input.mode, expectedAmountPaise: input.expectedAmountPaise })
       if (!plan.ok) return { plan, campaignId: null }
       const now = new Date()
       const campaign = await tx.whatsappCampaigns.create({ data: {
@@ -251,7 +257,7 @@ export class PrismaWhatsAppStore implements WhatsAppStore {
     return (await this.prisma.whatsappTemplates.create({ data: { ...data, created_by: adminId, created_at: now }, select: { id: true } })).id
   }
 
-  async setClientSettings(clientId: bigint, input: { enabled: boolean; monthlyQuota: number; pricePaise: number | null }, adminId: bigint) {
+  async setClientSettings(clientId: bigint, input: { enabled: boolean; monthlyQuota: number | null; pricePaise: number | null }, adminId: bigint) {
     const result = await this.prisma.users.updateMany({ where: { id: clientId, trash: 0 }, data: { whatsapp_enabled: input.enabled ? 1 : 0, whatsapp_monthly_quota: input.monthlyQuota, whatsapp_price_paise: input.pricePaise, updated_by: Number(adminId), updated_at: new Date() } })
     return result.count === 1
   }

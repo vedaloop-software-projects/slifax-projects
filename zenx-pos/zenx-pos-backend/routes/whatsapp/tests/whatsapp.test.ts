@@ -29,6 +29,7 @@ class MemoryStore implements WhatsAppStore {
 
   async settings() { return { ...this.client } }
   async defaultPricePaise() { return this.defaultPrice }
+  async defaultMonthlyQuota() { return 0 }
   async freeUsed(_clientId: bigint, month: Month, holdSince: Date) {
     return this.messages.filter(m => m.charge === 'free' && m.createdAt >= month.gte && m.createdAt < month.lt && (ACTIVE.includes(m.status) || m.status === 'awaiting_payment' && m.createdAt >= holdSince)).length
   }
@@ -37,7 +38,7 @@ class MemoryStore implements WhatsAppStore {
   async customers(_clientId: bigint, ids: bigint[]) { return this.people.filter(p => ids.includes(p.id)) }
   async createCampaign(input: CreateCampaignInput) {
     const freeUsed = await this.freeUsed(input.clientId, input.month, input.holdSince)
-    const plan = planSend({ recipients: input.recipients.length, quota: this.client.monthlyQuota, freeUsed, pricePaise: this.client.pricePaise ?? input.defaultPricePaise, walletPaise: this.client.walletPaise, mode: input.mode, expectedAmountPaise: input.expectedAmountPaise })
+    const plan = planSend({ recipients: input.recipients.length, quota: this.client.monthlyQuota ?? input.defaultMonthlyQuota, freeUsed, pricePaise: this.client.pricePaise ?? input.defaultPricePaise, walletPaise: this.client.walletPaise, mode: input.mode, expectedAmountPaise: input.expectedAmountPaise })
     if (!plan.ok) return { plan, campaignId: null }
     const id = BigInt(this.campaignsList.length + 1), now = this.clock()
     this.campaignsList.push({ id, clientId: input.clientId, content: input.content, templateName: input.templateName, recipientCount: plan.quote.recipients, freeCount: plan.quote.free, paidCount: plan.quote.paid, pricePaise: plan.quote.pricePaise, amountPaise: plan.quote.amountPaise, paymentMode: plan.paymentMode, orderId: plan.paymentMode === 'online' ? input.orderId : null, status: plan.status, sentCount: 0, failedCount: 0, refundedPaise: 0, createdAt: now, paidAt: null, completedAt: null })
@@ -110,7 +111,7 @@ class MemoryStore implements WhatsAppStore {
   async campaign(_clientId: bigint, id: bigint) { const c = this.campaignsList.find(x => x.id === id); return c ? { campaign: c, messages: this.messages.filter(m => m.campaignId === id).map(m => ({ id: m.id, customerName: m.customerName, mobile: m.mobile, body: m.body, charge: m.charge, status: m.status, error: m.error, sentAt: null })) } : null }
   async walletTransactions() { return { rows: [...this.wallet].reverse(), total: this.wallet.length } }
   async saveTemplate(_id: bigint | null, input: TemplateInput) { this.tmpl.push({ id: 99n, ...input, updatedAt: null }); return 99n }
-  async setClientSettings(_clientId: bigint, input: { enabled: boolean; monthlyQuota: number; pricePaise: number | null }) { Object.assign(this.client, input); return true }
+  async setClientSettings(_clientId: bigint, input: { enabled: boolean; monthlyQuota: number | null; pricePaise: number | null }) { Object.assign(this.client, input); return true }
   async adjustWallet(_clientId: bigint, amountPaise: number) { if (this.client.walletPaise + amountPaise < 0) return null; this.move(amountPaise, 'adjustment', null, null); return this.client.walletPaise }
 }
 

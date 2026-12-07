@@ -1,8 +1,11 @@
 import type { PrismaClient } from '@prisma/client'
 
-// ZenxPOS AI credits: each store gets users.ai_daily_credits (default 50) per business day
+// ZenxPOS AI credits: each store gets users.ai_daily_credits (blank: the platform default) per business day
 // in its time zone, and every run takes its feature's cost from that day's credits. The
 // same run (same feature and input) again on the same day is free.
+
+// Used until super admin sets platform_settings ai_daily_credits.
+export const DEFAULT_AI_DAILY_CREDITS = 50
 
 export const AI_FEATURES = {
   productFill: { label: 'Product creation', credits: 1 },

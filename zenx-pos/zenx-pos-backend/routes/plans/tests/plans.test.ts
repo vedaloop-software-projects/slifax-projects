@@ -44,13 +44,13 @@ test('plans on sale come in display order with per-month prices and the discount
   assert.equal(store.reads, 1, 'plans are cached between requests')
 })
 
-test('a store on Basic is refused the purchase module; Premium and no plan are not', async () => {
+test('a store on Basic or without a plan is refused the purchase module; Premium is not', async () => {
   const service = new PlanService(new MemoryPlans())
   await assert.rejects(() => service.requireModule(account(1n), 'purchase'), (error: any) => error.status === 403 && /not part of your Basic plan/.test(error.message) && /Premium plan/.test(error.message) && error.details.code === 'PLAN_UPGRADE_REQUIRED')
   await service.requireModule(account(2n), 'purchase')
-  await service.requireModule(account(null), 'purchase')
+  await assert.rejects(() => service.requireModule(account(null), 'purchase'), (error: any) => error.status === 403 && /needs a subscription plan/.test(error.message) && /free trial/.test(error.message) && error.details.code === 'PLAN_UPGRADE_REQUIRED')
   assert.deepEqual(await service.current(account(1n)).then(value => [value.plan?.name, value.modules, value.locked]), ['Basic', [], ['purchase']])
-  assert.deepEqual(await service.current(account(null)).then(value => [value.plan, value.modules, value.locked]), [null, ['purchase'], []])
+  assert.deepEqual(await service.current(account(null)).then(value => [value.plan, value.modules, value.locked]), [null, [], ['purchase']])
 })
 
 test('the purchase lock answers 403 with the upgrade code before the route runs', async () => {

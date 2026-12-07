@@ -3,6 +3,7 @@ import { authenticateForRenewal, type AuthenticatedLocals } from '../../middlewa
 import { ApiError, type AuthService } from '../auth/service.ts'
 import type { SubscriptionService } from './service.ts'
 import type { PlanService } from '../plans/service.ts'
+import type { Account } from '../../models/auth/contracts.ts'
 
 const wrap = (handler: RequestHandler): RequestHandler => (request, response, next) => { Promise.resolve(handler(request, response, next)).catch(next) }
 const account = (response: Response) => (response.locals as AuthenticatedLocals).account
@@ -13,14 +14,18 @@ const invoiceId = (value: unknown) => {
 }
 
 // Uses the renewal guard so an expired client can still see and download its invoices.
-// With plans, details also carry the store's plan and the plans on sale (prices per month).
-export function createSubscriptionRouter(auth: AuthService, service: SubscriptionService, plans?: PlanService) {
+// With plans, details also carry the store's plan, the plans on offer (prices per month,
+// left out when super admin hides prices), any pending plan request, and the add-ons
+// charged outside the plan (WhatsApp messages, ZenxPOS AI credits).
+export type SubscriptionAddOns = { whatsapp: { enabled: boolean; freePerMonth: number; pricePerMessage: number } | null; ai: { creditsPerDay: number } | null }
+export function createSubscriptionRouter(auth: AuthService, service: SubscriptionService, plans?: PlanService, addOns?: (current: Account) => Promise<SubscriptionAddOns>) {
   const router = Router(), guard = authenticateForRenewal(auth)
   const withPlans = async (current: ReturnType<typeof account>) => {
     const details = await service.details(current)
-    if (!plans) return details
-    const [mine, offered] = await Promise.all([plans.current(current), plans.offered()])
-    return { ...details, subscriptionPlan: mine.plan, plans: offered }
+    const extras = addOns ? await addOns(current).catch(() => null) : null
+    if (!plans) return { ...details, addOns: extras }
+    const overview = await plans.overview(current)
+    return { ...details, subscriptionPlan: overview.plan, plans: overview.plans, planDisplay: overview.display, planRequest: overview.request, canRequestPlan: overview.canRequest, addOns: extras }
   }
   router.get('/subscription/details', guard, wrap(async (_request, response) => { response.json({ success: true, message: 'Subscription details fetched.', data: await withPlans(account(response)) }) }))
   router.get('/subscription/invoices/:id/pdf', guard, wrap(async (request, response) => {
