@@ -92,9 +92,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     percentage: number,
     exclusiveTax: boolean,
   ) {
-    if (percentage <= 0 || !rows.length ||
-      rows.some(row => row.coupon_id || discountComponents(row.discount_components)?.bill)) {
-      return { lines: rows, amount: 0 };
+    const unchanged = { lines: rows, amount: 0, customerAmount: 0 };
+    if (percentage <= 0 || !rows.length || rows.some(row => row.coupon_id)) {
+      return unchanged;
     }
     const eligible = new Set((await db.productControls.findMany({
       where: { client_id: clientId, product_id: { in: rows.map(row => row.product_id) }, allow_discount: 1 },
@@ -103,25 +103,29 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     let eligibleGross = 0;
     let allocated = 0;
     let added = 0;
+    let customerAmount = 0;
     const lines = rows.map(row => {
-      if (!eligible.has(row.product_id)) return row;
       const gross = cents(Number(row.amount));
-      eligibleGross += gross;
+      if (eligible.has(row.product_id)) eligibleGross += gross;
       const share = Math.round(eligibleGross * percentage / 100) - allocated;
       allocated += share;
       const existing = cents(Number(row.discount_amount));
-      if (share <= existing) return row;
-      added += share - existing;
+      const components = discountComponents(row.discount_components);
+      const item = components ? cents(components.itemAmount) : existing;
+      const discount = Math.max(share, item);
+      added += discount - existing;
+      customerAmount += discount - item;
+      if (discount === existing) return row;
       const taxRate = Number(row.gst_percentage);
       const divisor = exclusiveTax ? 100 : 100 + taxRate;
       return {
         ...row,
-        discount_amount: new Prisma.Decimal(share / 100),
-        discount_percentage: new Prisma.Decimal(gross ? share * 100 / gross : 0),
-        gst_amount: new Prisma.Decimal(Math.round((gross - share) * taxRate / divisor) / 100),
+        discount_amount: new Prisma.Decimal(discount / 100),
+        discount_percentage: new Prisma.Decimal(gross ? discount * 100 / gross : 0),
+        gst_amount: new Prisma.Decimal(Math.round((gross - discount) * taxRate / divisor) / 100),
       };
     });
-    return { lines, amount: added / 100 };
+    return added > 0 ? { lines, amount: added / 100, customerAmount: customerAmount / 100 } : unchanged;
   }
 
   private async activeCustomer(db: Prisma.TransactionClient, clientId: bigint, customerId: bigint) {
@@ -700,6 +704,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         return {
           percentage,
           amount: priced.amount,
+          customerAmount: priced.customerAmount,
           lines: priced.lines.map(row => ({
             id: String(row.id), discount: Number(row.discount_amount), tax: Number(row.gst_amount),
           })),

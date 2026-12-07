@@ -21,12 +21,18 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
   let billed: Array<{ discount_amount: unknown; gst_amount: unknown }> = [];
   const database = openDay({
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
-    kotTempTran: { findMany: async () => rows, deleteMany: async () => ({ count: 2 }) },
+    kotTempTran: {
+      findMany: async () => rows,
+      deleteMany: async () => ({ count: 2 }),
+      update: async ({ where, data }: { where: { id: bigint }; data: Record<string, unknown> }) =>
+        Object.assign(rows.find(row => row.id === where.id)!, data),
+    },
     customers: { findFirst: async ({ where }: { where: unknown }) => {
       assert.deepEqual(where, { id: 30n, client_id: 7n, status: 1, trash: 0 });
       return { discount: rate };
     } },
     productControls: { findMany: async () => [{ product_id: 10n }] },
+    clientUsers: { findFirst: async () => ({ max_discount_percentage: 20, is_admin: 0 }) },
     billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
     paymentModes: { findMany: async () => [{ id: 1n }] },
     kotBillMast: { findFirst: async () => null, create: async ({ data }: { data: { discount: number } }) => {
@@ -42,7 +48,7 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
   const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
   const quote = () => service.execute('getKotCustomerDiscount', account, { customerId: 30 });
   assert.deepEqual(await quote(), {
-    percentage: 5, amount: 5, lines: [{ id: '1', discount: 5, tax: 4.75 }, { id: '2', discount: 0, tax: 5 }],
+    percentage: 5, amount: 5, customerAmount: 5, lines: [{ id: '1', discount: 5, tax: 4.75 }, { id: '2', discount: 0, tax: 5 }],
   });
   const save = (totalAmount: number, applyCustomerDiscount?: true) => service.execute('saveTakeawayBill', account, {
     billType: 2, customerId: 30, applyCustomerDiscount, totalAmount, payment: [{ paymentModeId: 1, amount: totalAmount }],
@@ -51,6 +57,24 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
   assert.equal(savedDiscount, 5);
   assert.deepEqual(billed.map(row => [Number(row.discount_amount), Number(row.gst_amount)]), [[5, 4.75], [0, 5]]);
   assert.equal(rows[0]!.discount_amount, 0);
+
+  const itemDiscount = (discountPercentage: number) => service.execute('applyKotItemDiscount', account, {
+    lineId: 1, tableSessionId: null, discountPercentage,
+  });
+  await itemDiscount(4);
+  assert.deepEqual(await quote(), {
+    percentage: 5, amount: 1, customerAmount: 1, lines: [{ id: '1', discount: 5, tax: 4.75 }, { id: '2', discount: 0, tax: 5 }],
+  });
+  await save(204.75, true);
+  assert.equal(savedDiscount, 5);
+  await itemDiscount(6);
+  assert.deepEqual(await quote(), {
+    percentage: 5, amount: 0, customerAmount: 0, lines: [{ id: '1', discount: 6, tax: 4.7 }, { id: '2', discount: 0, tax: 5 }],
+  });
+  await save(203.7, true);
+  assert.equal(savedDiscount, 6);
+  await itemDiscount(0);
+
   rate = 10;
   await assert.rejects(save(204.75, true), /Bill totals changed/);
   await save(210);
@@ -58,12 +82,20 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
 
   Object.assign(rows[0]!, { discount_amount: 12, gst_amount: 4.4, discount_components: { itemAmount: 12 } });
   assert.deepEqual(await quote(), {
-    percentage: 10, amount: 0, lines: [{ id: '1', discount: 12, tax: 4.4 }, { id: '2', discount: 0, tax: 5 }],
+    percentage: 10, amount: 0, customerAmount: 0, lines: [{ id: '1', discount: 12, tax: 4.4 }, { id: '2', discount: 0, tax: 5 }],
   });
   Object.assign(rows[0]!, { discount_amount: 2, gst_amount: 4.9, discount_components: { itemAmount: 0, bill: { amount: 2 } } });
   assert.deepEqual(await quote(), {
-    percentage: 10, amount: 0, lines: [{ id: '1', discount: 2, tax: 4.9 }, { id: '2', discount: 0, tax: 5 }],
+    percentage: 10, amount: 8, customerAmount: 10, lines: [{ id: '1', discount: 10, tax: 4.5 }, { id: '2', discount: 0, tax: 5 }],
   });
+  await save(199.5, true);
+  assert.equal(savedDiscount, 10);
+  Object.assign(rows[0]!, { discount_amount: 15, gst_amount: 4.25, discount_components: { itemAmount: 0, bill: { percentage: 15 } } });
+  assert.deepEqual(await quote(), {
+    percentage: 10, amount: 0, customerAmount: 0, lines: [{ id: '1', discount: 15, tax: 4.25 }, { id: '2', discount: 0, tax: 5 }],
+  });
+  await save(194.25, true);
+  assert.equal(savedDiscount, 15);
 });
 
 test('complimentary eligibility follows the current cart, and only free items require a PIN', async () => {
