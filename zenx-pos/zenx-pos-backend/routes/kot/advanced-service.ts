@@ -60,6 +60,10 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   cancelKotItem: object({ kotId: id, kotTranId: id }),
   addToTemp: object({ tableId: id, tableSessionId: id.optional() }),
   getKotTempBillItems: object({}),
+  getKotCustomerDiscount: strictObject({
+    customerId: id,
+    tableSessionId: id.optional(),
+  }),
   applyCoupon: z.union([
     strictObject({
       checkout: z.literal(true),
@@ -108,6 +112,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   ),
   saveTableBill: strictObject({
     tableSessionId: id,
+    applyCustomerDiscount: z.literal(true).optional(),
     totalAmount: amount,
     payment: z.array(payment).max(20),
     complimentary: complimentary.optional(),
@@ -128,6 +133,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
     .refine((v) => v.qty > 0 || v.replaceQuantity === true),
   saveTakeawayBill: strictObject({
     billType: z.union([z.literal(1), z.literal(2)]),
+    applyCustomerDiscount: z.literal(true).optional(),
     totalAmount: amount,
     payment: z.array(payment).max(20),
     complimentary: complimentary.optional(),
