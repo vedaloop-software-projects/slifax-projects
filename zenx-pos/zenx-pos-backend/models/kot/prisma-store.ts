@@ -68,24 +68,41 @@ export class PrismaKotStore implements KotStore {
   }
   async products(
     c: bigint,
-    f: { search?: string; categoryId?: bigint; subCategoryId?: bigint },
+    f: { search?: string; categoryId?: bigint; subCategoryId?: bigint; includeHotKeys?: boolean },
     l: number,
   ) {
+    if (f.includeHotKeys && f.search) {
+      const hotKey = await this.p.hotKeysSettings.findFirst({
+        where: { client_id: c, short_key: f.search, status: 1 },
+        select: { product_id: true, variant_id: true },
+      });
+      if (hotKey) {
+        const match = await this.menuProducts(c, { id: hotKey.product_id }, 1, hotKey.variant_id);
+        if (match.rows.length) return match;
+      }
+    }
+
+    return this.menuProducts(c, {
+      ...(f.categoryId ? { category_id: f.categoryId } : {}),
+      ...(f.subCategoryId ? { sub_category_id: f.subCategoryId } : {}),
+      ...(f.search
+        ? {
+            OR: [
+              { product_full_name: { contains: f.search } },
+              { product_short_name: { contains: f.search } },
+              { product_code: { contains: f.search } },
+            ],
+          }
+        : {}),
+    }, l);
+  }
+
+  private async menuProducts(c: bigint, filters: Prisma.ProductsWhereInput, l: number, variantId?: bigint) {
     const where: Prisma.ProductsWhereInput = {
+        ...filters,
         client_id: c,
         status: 1,
         trash: 0,
-        ...(f.categoryId ? { category_id: f.categoryId } : {}),
-        ...(f.subCategoryId ? { sub_category_id: f.subCategoryId } : {}),
-        ...(f.search
-          ? {
-              OR: [
-                { product_full_name: { contains: f.search } },
-                { product_short_name: { contains: f.search } },
-                { product_code: { contains: f.search } },
-              ],
-            }
-          : {}),
       },
       rows = await this.p.products.findMany({
         where,
@@ -96,6 +113,7 @@ export class PrismaKotStore implements KotStore {
         where: {
           client_id: c,
           product_id: { in: rows.slice(0, l).map((x) => x.id) },
+          ...(variantId === undefined ? {} : { id: variantId }),
           status: 1,
           trash: 0,
         },

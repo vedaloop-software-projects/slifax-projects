@@ -111,6 +111,7 @@ export class KotService {
         searchStr: z.string().trim().max(100).nullable(),
         categoryId: nullableId,
         subCategoryId: nullableId,
+        includeHotKeys: z.boolean().optional(),
       })
       .safeParse(b);
     if (!p.success) throw new ApiError(422, "Invalid product filters.");
@@ -119,6 +120,7 @@ export class KotService {
         a.client.id,
         {
           ...(p.data.searchStr ? { search: p.data.searchStr } : {}),
+          ...(p.data.includeHotKeys ? { includeHotKeys: true } : {}),
           ...(p.data.categoryId
             ? { categoryId: BigInt(p.data.categoryId) }
             : {}),

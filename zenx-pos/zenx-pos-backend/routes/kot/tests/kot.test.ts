@@ -24,6 +24,53 @@ test('reservation availability and cursor pages expose the ZPR response contract
   assert.ok(store.clientIds.every(clientId => clientId === 7n));
 });
 
+test('POS menu hot key selects the exact active variant and falls back to normal search', async () => {
+  const { PrismaKotStore } = await import('../../../models/kot/prisma-store.ts');
+  let alias: { product_id: bigint; variant_id: bigint } | null = { product_id: 10n, variant_id: 12n };
+  let lookups = 0;
+  const db = {
+    hotKeysSettings: { findFirst: async ({ where }: { where: unknown }) => {
+      assert.deepEqual(where, { client_id: 7n, short_key: 'CF', status: 1 });
+      lookups++;
+      return alias;
+    } },
+    products: { findMany: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.status, 1);
+      assert.equal(where.trash, 0);
+      if (where.id) {
+        assert.equal(where.id, 10n);
+        assert.equal(where.category_id, undefined);
+      } else {
+        assert.equal(where.category_id, 2n);
+        assert.ok(Array.isArray(where.OR));
+      }
+      return [{ id: 10n, product_code: 'C1', product_full_name: 'Coffee' }];
+    } },
+    productVariants: { findMany: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.status, 1);
+      assert.equal(where.trash, 0);
+      const rows = [{ id: 11n, product_id: 10n, pack_size: 'Regular' }, { id: 12n, product_id: 10n, pack_size: 'Large' }];
+      return where.id ? rows.filter(row => row.id === where.id) : rows;
+    } },
+    unitTypes: { findMany: async () => [] },
+  };
+  const service = new KotService(new PrismaKotStore(db as never), new Auth());
+  const filters = { searchStr: ' CF ', categoryId: 2, subCategoryId: null };
+  const find = async (includeHotKeys: boolean) => (await service.products(account, { ...filters, includeHotKeys }))[0] as
+    { variantId: number; variants: { variantId: number }[] };
+  assert.equal((await find(false)).variantId, 11);
+  assert.equal(lookups, 0);
+  const match = await find(true);
+  assert.equal(match.variantId, 12);
+  assert.deepEqual(match.variants.map(variant => variant.variantId), [12]);
+  alias = { product_id: 10n, variant_id: 13n };
+  assert.equal((await find(true)).variantId, 11);
+  alias = null;
+  assert.equal((await find(true)).variantId, 11);
+});
+
 test('KOT menu returns product dietary types and variants with mode-specific prices', async () => {
   const { PrismaKotStore } = await import('../../../models/kot/prisma-store.ts');
   const dietaryTypes = ['veg', 'non_veg', 'not_applicable'];
