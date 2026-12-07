@@ -1,10 +1,11 @@
 import { lockDining } from "./dining-lock.ts";
 import { defaultDiningPolicy } from "./dining-policy.ts";
-import { Prisma, type KotTempTran, type PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import type { Account } from "../auth/contracts.ts";
 import { applyComplimentary, cents, complimentaryOffers, type ComplimentarySelection } from "./complimentary.ts";
 import { applyKotBillBuster, kotBillBusterOffers, type BillBusterSelection } from "./bill-buster.ts";
 import { findKotCoupon, listKotCoupons, priceKotCoupon } from "./coupon.ts";
+import { priceKotHappyHours, type HappyHourLine } from "./happy-hours.ts";
 import {
   decrementVariantStock,
   incrementVariantStock,
@@ -88,7 +89,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
   private async customerDiscount(
     db: Prisma.TransactionClient,
     clientId: bigint,
-    rows: KotTempTran[],
+    rows: HappyHourLine[],
     percentage: number,
     exclusiveTax: boolean,
   ) {
@@ -111,15 +112,18 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       allocated += share;
       const existing = cents(Number(row.discount_amount));
       const components = discountComponents(row.discount_components);
-      const item = components ? cents(components.itemAmount) : existing;
+      const originalItem = components ? cents(components.itemAmount) : existing - cents(row.happyHourSavings ?? 0);
+      const item = Math.max(originalItem, cents(row.happyHourDiscount ?? 0));
       const discount = Math.max(share, item);
       added += discount - existing;
       customerAmount += discount - item;
-      if (discount === existing) return row;
+      const happyHourSavings = Math.max(0, item - originalItem) / 100;
+      if (discount === existing && happyHourSavings === (row.happyHourSavings ?? 0)) return row;
       const taxRate = Number(row.gst_percentage);
       const divisor = exclusiveTax ? 100 : 100 + taxRate;
       return {
         ...row,
+        happyHourSavings,
         discount_amount: new Prisma.Decimal(discount / 100),
         discount_percentage: new Prisma.Decimal(gross ? discount * 100 / gross : 0),
         gst_amount: new Prisma.Decimal(Math.round((gross - discount) * taxRate / divisor) / 100),
@@ -215,6 +219,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const settings = await t.billingSettings.findFirst({
             where: { client_id: a.client.id },
           });
+        rows = await priceKotHappyHours(t, a.client.id, rows, settings);
         if (x.applyCustomerDiscount && !x.couponCode && !x.complimentary && !x.billBuster) {
           const priced = await this.customerDiscount(t, a.client.id, rows, percentage, settings?.exclusive_gst_billing === 1);
           rows = priced.lines;
@@ -654,7 +659,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       case "getKotTempBillItems": {
         const rows = await this.temp(a);
         if (!rows.length) return rows;
-        const [products, variants] = await Promise.all([
+        const [products, variants, settings] = await Promise.all([
           this.p.products.findMany({
             where: {
               client_id: c,
@@ -669,6 +674,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             },
             select: { id: true, pack_size: true },
           }),
+          this.p.billingSettings.findFirst({ where: { client_id: c } }),
         ]);
         const productById = new Map(
           products.map((product) => [product.id, product]),
@@ -676,7 +682,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const variantById = new Map(
           variants.map((variant) => [variant.id, variant]),
         );
-        return rows.map((row) => ({
+        return (await priceKotHappyHours(this.p, c, rows, settings)).map((row) => ({
           ...row,
           productName:
             productById.get(row.product_id)?.product_full_name ?? null,
@@ -697,14 +703,19 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           this.p.billingSettings.findFirst({ where: { client_id: c } }),
           this.temp(a),
         ]);
+        const happyHourRows = await priceKotHappyHours(
+          this.p, c, rows.filter(row => row.table_session_id === sessionId), settings,
+        );
         const priced = await this.customerDiscount(
-          this.p, c, rows.filter(row => row.table_session_id === sessionId),
+          this.p, c, happyHourRows,
           percentage, settings?.exclusive_gst_billing === 1,
         );
+        const happyHourAmount = priced.lines.reduce((sum, row) => sum + cents(row.happyHourSavings ?? 0), 0) / 100;
         return {
           percentage,
           amount: priced.amount,
           customerAmount: priced.customerAmount,
+          ...(happyHourAmount > 0 ? { happyHourAmount } : {}),
           lines: priced.lines.map(row => ({
             id: String(row.id), discount: Number(row.discount_amount), tax: Number(row.gst_amount),
           })),
@@ -712,9 +723,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       }
       case "getKotBillBusters": {
         const session = opt(x.tableSessionId);
-        const rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session);
-        if (!x.billBuster) return kotBillBusterOffers(this.p, c, rows);
         const settings = await this.p.billingSettings.findFirst({ where: { client_id: c } });
+        const rows = await priceKotHappyHours(this.p, c,
+          (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session), settings);
+        if (!x.billBuster) return kotBillBusterOffers(this.p, c, rows);
         const result = await applyKotBillBuster(this.p, c, rows, x.billBuster as BillBusterSelection, settings?.exclusive_gst_billing === 1);
         return {
           ...result,
@@ -723,8 +735,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       }
       case "getKotComplimentary": {
         const session = opt(x.tableSessionId),
-          rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session),
           settings = await this.p.billingSettings.findFirst({ where: { client_id: c } }),
+          rows = await priceKotHappyHours(this.p, c,
+            (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session), settings),
           exclusiveTax = settings?.exclusive_gst_billing === 1,
           gross = cents(rows.reduce((sum, row) => sum + Number(row.amount) - Number(row.discount_amount)
             + (exclusiveTax ? Number(row.gst_amount) : 0), num(x.additionalCharges))),
@@ -736,12 +749,13 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       case "applyCoupon": {
         if (x.checkout === true) {
           const session = opt(x.tableSessionId);
-          const rows = (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session);
+          const settings = await this.p.billingSettings.findFirst({ where: { client_id: c } });
+          const rows = await priceKotHappyHours(this.p, c,
+            (await this.temp(a)).filter(row => (row.table_session_id ?? null) === session), settings);
           if (x.list === true) return listKotCoupons(
             this.p, c, rows.some(row => row.coupon_id) ? [] : rows, str(x.searchStr), num(x.page, 1),
           );
           if (rows.some(row => row.coupon_id)) throw new Error("Coupon is already applied to this bill.");
-          const settings = await this.p.billingSettings.findFirst({ where: { client_id: c } });
           const coupon = await priceKotCoupon(this.p, c, str(x.couponCode), rows, settings?.exclusive_gst_billing === 1);
           return {
             id: coupon.id, code: coupon.code, discountAmount: coupon.discountAmount,

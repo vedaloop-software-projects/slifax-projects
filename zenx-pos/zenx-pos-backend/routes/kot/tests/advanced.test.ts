@@ -17,6 +17,8 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
     { ...line, id: 2n, product_id: 11n, variant_id: 21n },
   ];
   let rate = 5;
+  let happyHours = 0;
+  let happyHourActive = true;
   let savedDiscount = 0;
   let billed: Array<{ discount_amount: unknown; gst_amount: unknown }> = [];
   const database = openDay({
@@ -33,7 +35,10 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
     } },
     productControls: { findMany: async () => [{ product_id: 10n }] },
     clientUsers: { findFirst: async () => ({ max_discount_percentage: 20, is_admin: 0 }) },
-    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1, happy_hours: happyHours }) },
+    happyHours: { findMany: async () => happyHourActive ? [{ id: 1n, discount_percentage: 8 }] : [] },
+    groupWiseHappyHours: { findMany: async () => [] },
+    childHappyHours: { findMany: async () => [{ happy_hour_id: 1n, product_id: 11n, variant_id: 21n }] },
     paymentModes: { findMany: async () => [{ id: 1n }] },
     kotBillMast: { findFirst: async () => null, create: async ({ data }: { data: { discount: number } }) => {
       savedDiscount = data.discount;
@@ -41,8 +46,8 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
     } },
     kotBillTran: { createMany: async ({ data }: { data: typeof billed }) => { billed = data; } },
     kotBillPayments: { createMany: async () => ({}) },
-    productVariants: { updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 9 } }) },
-    products: { updateMany: async () => ({ count: 1 }) },
+    productVariants: { findMany: async () => [], updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 9 } }) },
+    products: { findMany: async () => [], updateMany: async () => ({ count: 1 }) },
     audits: { create: async () => ({}) },
   });
   const service = new KotAdvancedService(new PrismaKotAdvancedStore(database as unknown as PrismaClient), new Auth());
@@ -96,6 +101,24 @@ test('POS customer discount quotes and saves eligible lines at the stored rate',
   });
   await save(194.25, true);
   assert.equal(savedDiscount, 15);
+
+  happyHours = 1;
+  Object.assign(rows[0]!, { discount_amount: 0, gst_amount: 5, discount_components: null });
+  const cart = await service.execute('getKotTempBillItems', account) as
+    { discount_amount: unknown; happyHourSavings?: number }[];
+  assert.deepEqual(cart.map(row => [Number(row.discount_amount), row.happyHourSavings]), [[8, 8], [0, undefined]]);
+  assert.deepEqual(await quote(), {
+    percentage: 10, amount: 2, customerAmount: 2, happyHourAmount: 8,
+    lines: [{ id: '1', discount: 10, tax: 4.5 }, { id: '2', discount: 0, tax: 5 }],
+  });
+  await save(201.6);
+  assert.equal(savedDiscount, 8);
+  await save(199.5, true);
+  assert.equal(savedDiscount, 10);
+  happyHourActive = false;
+  await assert.rejects(save(201.6), /Bill totals changed/);
+  await save(210);
+  assert.equal(savedDiscount, 0);
 });
 
 test('complimentary eligibility follows the current cart, and only free items require a PIN', async () => {
@@ -270,10 +293,11 @@ test('takeaway quantity removal only deletes the signed-in user’s direct item'
 test('checkout saves both KOT rounds as one paid bill and leaves table release to the occupancy workflow', async () => {
   const lines = [100, 75].map((price, index) => ({
     table_session_id: 1n, product_id: BigInt(10 + index), variant_id: BigInt(20 + index),
-    qty: 1, price, amount: price, discount_amount: 0, gst_amount: price * 0.05,
+    qty: 1, price, amount: price, discount_amount: 0, gst_amount: price * 0.05, gst_percentage: 5,
   }));
   let sessionOpen = true;
   let billSaves = 0;
+  let happyHours = 0;
   let header: Record<string, unknown> | undefined;
   let savedLines: Record<string, unknown>[] = [];
   let savedPayments: Record<string, unknown>[] = [];
@@ -294,7 +318,10 @@ test('checkout saves both KOT rounds as one paid bill and leaves table release t
     kotMast: { findMany: async () => [{ id: 1n }, { id: 2n }], updateMany: async () => ({ count: 2 }) },
     kotTran: { findMany: async () => lines },
     paymentModes: { findMany: async ({ where }: { where: { id: { in: bigint[] } } }) => where.id.in.map(id => ({ id })) },
-    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1, happy_hours: happyHours }) },
+    happyHours: { findMany: async () => [{ id: 1n, discount_percentage: 10 }] },
+    groupWiseHappyHours: { findMany: async () => [] },
+    childHappyHours: { findMany: async () => [{ happy_hour_id: 1n, product_id: 11n, variant_id: 21n }] },
     kotBillMast: {
       findFirst: async () => ({ bill_no: '8' }),
       create: async ({ data }: { data: Record<string, unknown> }) => { billSaves++; header = data; return { id: 9n }; },
@@ -337,11 +364,17 @@ test('checkout saves both KOT rounds as one paid bill and leaves table release t
   assert.equal((comped as { total: number }).total, 0);
   assert.equal(header?.grand_total, 0);
   assert.deepEqual(savedPayments, []);
+  happyHours = 1;
+  await service.execute('saveTableBill', account, {
+    tableSessionId: 1, totalAmount: 173.25, payment: [{ paymentModeId: 1, amount: 173.25 }],
+  });
+  assert.equal(header?.discount, 10);
+  assert.deepEqual(savedLines.map(line => Number(line.discount_amount)), [10, 0]);
   sessionOpen = false;
   await assert.rejects(service.execute("saveTableBill", account, {
     tableSessionId: 1, totalAmount: 183.75, payment: [{ paymentModeId: 1, amount: 183.75 }],
   }), /Table session not found/);
-  assert.equal(billSaves, 2);
+  assert.equal(billSaves, 3);
 });
 
 test('bill discount allocates exact cents and recalculates GST on the discounted amount', async () => {
@@ -523,12 +556,16 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
     amount: 200, price: 200, qty: 1, discount_amount: 0, gst_amount: 10, gst_percentage: 5,
   }];
   let active = true;
+  let happyHours = 0;
   const masters: Array<Record<string, unknown>> = [];
   let lines: Array<Record<string, unknown>> = [];
   const database = {
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     kotTempTran: { findMany: async () => rows, deleteMany: async () => ({ count: 1 }) },
-    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1, happy_hours: happyHours }) },
+    happyHours: { findMany: async () => [{ id: 1n, discount_percentage: 10 }] },
+    groupWiseHappyHours: { findMany: async () => [] },
+    childHappyHours: { findMany: async () => [] },
     coupons: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
       assert.equal(where.client_id, 7n);
       assert.equal(where.status, 1);
@@ -583,6 +620,14 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
   assert.equal(masters[0]?.grand_total, 189);
   assert.equal(lines[0]?.discount_amount, 20);
   assert.equal(lines[0]?.gst_amount, 9);
+  happyHours = 1;
+  assert.deepEqual(await service.execute('applyCoupon', account, { checkout: true, couponCode }), {
+    id: 5n, code: couponCode, discountAmount: 18, lines: [{ id: '1', discount: 38, tax: 8.1 }],
+  });
+  await service.execute('saveTakeawayBill', account, {
+    billType: 2, couponCode, totalAmount: 170.1, payment: [{ paymentModeId: 1, amount: 170.1 }],
+  });
+  assert.equal(masters[1]?.discount, 38);
 });
 test('orders and bills stop once the business day is closed', async () => {
   const closed = { dayCloseDetails: { findFirst: async () => ({ id: 1n }) } };
