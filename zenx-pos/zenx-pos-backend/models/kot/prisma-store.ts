@@ -158,12 +158,14 @@ export class PrismaKotStore implements KotStore {
             wholeSalePrice: n(v.whole_sale_price),
             dineInPrice: n(v.dine_in_price),
             takeAwayPrice: n(v.take_away_price),
+            ...(Number(v.vip_price) > 0 ? { vipPrice: v.vip_price } : {}),
             variants: productVariants.map((variant) => ({
               variantId: n(variant.id),
               packSize: variant.pack_size,
               salePrice: n(variant.sale_price),
               dineInPrice: n(variant.dine_in_price),
               takeAwayPrice: n(variant.take_away_price),
+              ...(Number(variant.vip_price) > 0 ? { vipPrice: variant.vip_price } : {}),
             })),
           },
         ];
@@ -192,6 +194,7 @@ export class PrismaKotStore implements KotStore {
       wholeSalePrice: n(v.whole_sale_price),
       dineInPrice: n(v.dine_in_price),
       takeAwayPrice: n(v.take_away_price),
+      ...(Number(v.vip_price) > 0 ? { vipPrice: v.vip_price } : {}),
       mrp: n(v.mrp),
       priority: v.priority,
     }));
@@ -1107,6 +1110,7 @@ export class PrismaKotStore implements KotStore {
       customerId: s.customer_id == null ? null : n(s.customer_id),
       customerName: customer?.customer_name ?? null,
       customerMobile: customer?.mobile ?? null,
+      customerType: customer?.customer_type ?? null,
       noOfPersons: s.guest_count ?? reservation?.no_of_persons ?? null,
       reservationId: reservation ? n(reservation.id) : null,
       reservationTime: reservation?.reservation_time ?? null,

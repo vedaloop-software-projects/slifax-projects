@@ -79,7 +79,7 @@ test('KOT menu returns product dietary types and variants with mode-specific pri
     products: { findMany: async () => products },
     productVariants: { findMany: async () => [
       ...products.map(({ id }) => ({ id, product_id: id, pack_size: 'Regular', sale_price: 90, dine_in_price: 90, take_away_price: 85 })),
-      { id: 4n, product_id: 1n, pack_size: 'Large', sale_price: 150, dine_in_price: 150, take_away_price: 140 },
+      { id: 4n, product_id: 1n, pack_size: 'Large', sale_price: 150, dine_in_price: 150, take_away_price: 140, vip_price: 125 },
     ] },
     unitTypes: { findMany: async () => [] },
   };
@@ -88,7 +88,7 @@ test('KOT menu returns product dietary types and variants with mode-specific pri
   assert.deepEqual(menu.map(row => (row as { dietaryType: string }).dietaryType), dietaryTypes);
   assert.deepEqual((menu[0] as { variants: unknown[] }).variants, [
     { variantId: 1, packSize: 'Regular', salePrice: 90, dineInPrice: 90, takeAwayPrice: 85 },
-    { variantId: 4, packSize: 'Large', salePrice: 150, dineInPrice: 150, takeAwayPrice: 140 },
+    { variantId: 4, packSize: 'Large', salePrice: 150, dineInPrice: 150, takeAwayPrice: 140, vipPrice: 125 },
   ]);
 });
 
