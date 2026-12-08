@@ -47,6 +47,11 @@ const suspendedBillErrors: Partial<Record<AdvancedKotOperation, string>> = {
 };
 const couponCode = z.string().trim().min(1).max(100);
 const billBuster = z.object({ schemeId: id, rewardIds: z.array(id).max(100) });
+const productOfferGifts = z.array(strictObject({
+  productId: id,
+  variantId: id,
+  freeQty: z.number().finite().positive().max(1e9),
+})).max(1000).optional();
 const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   addMoreItems: object({
     tableSessionId: id,
@@ -59,35 +64,44 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   updateKotItemServed: object({ kotId: id, kotTranId: id }),
   cancelKotItem: object({ kotId: id, kotTranId: id }),
   addToTemp: object({ tableId: id, tableSessionId: id.optional() }),
-  getKotTempBillItems: object({}),
+  getKotTempBillItems: object({ customerId: z.union([id, z.string().regex(/^\d+$/).transform(Number).pipe(id)]).optional() }),
+  getKotCustomerDiscount: strictObject({
+    customerId: id,
+    tableSessionId: id.optional(),
+  }),
   applyCoupon: z.union([
     strictObject({
       checkout: z.literal(true),
       list: z.literal(true),
       tableSessionId: id.optional(),
+      customerId: id.optional(),
       searchStr: recallSearch,
       page: id.max(10000).optional(),
     }),
     strictObject({
       checkout: z.literal(true),
       tableSessionId: id.optional(),
+      customerId: id.optional(),
       couponCode,
     }),
     object({ customerId: id, totalAmount: amount, couponCode }),
   ]),
   getKotBillBusters: strictObject({
     tableSessionId: id.optional(),
+    customerId: id.optional(),
     billBuster: billBuster.optional(),
   }),
   getKotComplimentary: strictObject({
     billType: z.union([z.literal(1), z.literal(2)]),
     tableSessionId: id.optional(),
+    customerId: id.optional(),
     additionalCharges: amount.optional(),
     complimentary: complimentary.optional(),
   }),
   applyBillDiscount: strictObject({
     lineId: id.optional(),
     tableSessionId: id.nullable().optional(),
+    customerId: id.optional(),
     discountPercentage: amount.max(100).optional(),
     discountAmount: amount.optional(),
     couponId: id.nullable().optional(),
@@ -99,6 +113,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   applyKotItemDiscount: strictObject({
     lineId: id,
     tableSessionId: id.nullable(),
+    customerId: id.optional(),
     discountPercentage: amount.max(100).optional(),
     discountAmount: amount.optional(),
   }).refine(
@@ -108,6 +123,8 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   ),
   saveTableBill: strictObject({
     tableSessionId: id,
+    productOfferGifts,
+    applyCustomerDiscount: z.literal(true).optional(),
     totalAmount: amount,
     payment: z.array(payment).max(20),
     complimentary: complimentary.optional(),
@@ -128,6 +145,8 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
     .refine((v) => v.qty > 0 || v.replaceQuantity === true),
   saveTakeawayBill: strictObject({
     billType: z.union([z.literal(1), z.literal(2)]),
+    productOfferGifts,
+    applyCustomerDiscount: z.literal(true).optional(),
     totalAmount: amount,
     payment: z.array(payment).max(20),
     complimentary: complimentary.optional(),
