@@ -30,7 +30,22 @@ export class PrismaKotStore implements KotStore {
         },
         orderBy: { sub_category_name: "asc" },
       });
+    const counts = await this.p.$queryRaw<
+      { categoryId: bigint | null; productCount: bigint }[]
+    >`
+      SELECT p.category_id AS categoryId, COUNT(*) AS productCount
+      FROM products p
+      WHERE p.client_id = ${c} AND p.status = 1 AND p.trash = 0
+        AND EXISTS (
+          SELECT 1 FROM product_variants v
+          WHERE v.product_id = p.id AND v.client_id = p.client_id
+            AND v.status = 1 AND v.trash = 0
+        )
+      GROUP BY p.category_id
+    `;
+    const productCounts = new Map(counts.map((row) => [row.categoryId, n(row.productCount)]));
     return {
+      totalProductCount: counts.reduce((total, row) => total + n(row.productCount), 0),
       rows: rows
         .slice(0, l)
         .map((x) => ({
@@ -38,6 +53,7 @@ export class PrismaKotStore implements KotStore {
           categoryCode: x.category_code,
           categoryName: x.category_name,
           printerPath: x.printer_path,
+          productCount: productCounts.get(x.id) ?? 0,
           subCategoryCount: subs.filter((y) => y.category_id === x.id).length,
           subCategories: subs
             .filter((y) => y.category_id === x.id)
@@ -52,24 +68,41 @@ export class PrismaKotStore implements KotStore {
   }
   async products(
     c: bigint,
-    f: { search?: string; categoryId?: bigint; subCategoryId?: bigint },
+    f: { search?: string; categoryId?: bigint; subCategoryId?: bigint; includeHotKeys?: boolean },
     l: number,
   ) {
+    if (f.includeHotKeys && f.search) {
+      const hotKey = await this.p.hotKeysSettings.findFirst({
+        where: { client_id: c, short_key: f.search, status: 1 },
+        select: { product_id: true, variant_id: true },
+      });
+      if (hotKey) {
+        const match = await this.menuProducts(c, { id: hotKey.product_id }, 1, hotKey.variant_id);
+        if (match.rows.length) return match;
+      }
+    }
+
+    return this.menuProducts(c, {
+      ...(f.categoryId ? { category_id: f.categoryId } : {}),
+      ...(f.subCategoryId ? { sub_category_id: f.subCategoryId } : {}),
+      ...(f.search
+        ? {
+            OR: [
+              { product_full_name: { contains: f.search } },
+              { product_short_name: { contains: f.search } },
+              { product_code: { contains: f.search } },
+            ],
+          }
+        : {}),
+    }, l);
+  }
+
+  private async menuProducts(c: bigint, filters: Prisma.ProductsWhereInput, l: number, variantId?: bigint) {
     const where: Prisma.ProductsWhereInput = {
+        ...filters,
         client_id: c,
         status: 1,
         trash: 0,
-        ...(f.categoryId ? { category_id: f.categoryId } : {}),
-        ...(f.subCategoryId ? { sub_category_id: f.subCategoryId } : {}),
-        ...(f.search
-          ? {
-              OR: [
-                { product_full_name: { contains: f.search } },
-                { product_short_name: { contains: f.search } },
-                { product_code: { contains: f.search } },
-              ],
-            }
-          : {}),
       },
       rows = await this.p.products.findMany({
         where,
@@ -80,6 +113,7 @@ export class PrismaKotStore implements KotStore {
         where: {
           client_id: c,
           product_id: { in: rows.slice(0, l).map((x) => x.id) },
+          ...(variantId === undefined ? {} : { id: variantId }),
           status: 1,
           trash: 0,
         },
@@ -124,12 +158,14 @@ export class PrismaKotStore implements KotStore {
             wholeSalePrice: n(v.whole_sale_price),
             dineInPrice: n(v.dine_in_price),
             takeAwayPrice: n(v.take_away_price),
+            ...(Number(v.vip_price) > 0 ? { vipPrice: v.vip_price } : {}),
             variants: productVariants.map((variant) => ({
               variantId: n(variant.id),
               packSize: variant.pack_size,
               salePrice: n(variant.sale_price),
               dineInPrice: n(variant.dine_in_price),
               takeAwayPrice: n(variant.take_away_price),
+              ...(Number(variant.vip_price) > 0 ? { vipPrice: variant.vip_price } : {}),
             })),
           },
         ];
@@ -158,6 +194,7 @@ export class PrismaKotStore implements KotStore {
       wholeSalePrice: n(v.whole_sale_price),
       dineInPrice: n(v.dine_in_price),
       takeAwayPrice: n(v.take_away_price),
+      ...(Number(v.vip_price) > 0 ? { vipPrice: v.vip_price } : {}),
       mrp: n(v.mrp),
       priority: v.priority,
     }));
@@ -1073,6 +1110,7 @@ export class PrismaKotStore implements KotStore {
       customerId: s.customer_id == null ? null : n(s.customer_id),
       customerName: customer?.customer_name ?? null,
       customerMobile: customer?.mobile ?? null,
+      customerType: customer?.customer_type ?? null,
       noOfPersons: s.guest_count ?? reservation?.no_of_persons ?? null,
       reservationId: reservation ? n(reservation.id) : null,
       reservationTime: reservation?.reservation_time ?? null,

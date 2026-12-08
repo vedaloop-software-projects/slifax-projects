@@ -99,9 +99,10 @@ export class KotService {
       );
     return x;
   }
-  async categories(a: Account) {
+  async categories(a: Account, includeTotal = false) {
     await this.auth(a, "view");
-    return this.bound(await this.s.categories(a.client.id, this.limit)).rows;
+    const { rows, totalProductCount } = this.bound(await this.s.categories(a.client.id, this.limit));
+    return includeTotal ? { rows, totalProductCount } : rows;
   }
   async products(a: Account, b: unknown) {
     await this.auth(a, "view");
@@ -110,6 +111,7 @@ export class KotService {
         searchStr: z.string().trim().max(100).nullable(),
         categoryId: nullableId,
         subCategoryId: nullableId,
+        includeHotKeys: z.boolean().optional(),
       })
       .safeParse(b);
     if (!p.success) throw new ApiError(422, "Invalid product filters.");
@@ -118,6 +120,7 @@ export class KotService {
         a.client.id,
         {
           ...(p.data.searchStr ? { search: p.data.searchStr } : {}),
+          ...(p.data.includeHotKeys ? { includeHotKeys: true } : {}),
           ...(p.data.categoryId
             ? { categoryId: BigInt(p.data.categoryId) }
             : {}),

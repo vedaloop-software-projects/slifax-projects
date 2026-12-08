@@ -5,3 +5,17 @@ async function api(fn:(b:string,t:string,s:S,a:A)=>Promise<void>){const a=new A(
 test('product search preserves flattened variant contract and safe IDs',()=>api(async(b,t,s)=>{const x=await(await post(b,t,{searchStr:' tea '})).json()as any;assert.equal(s.term,'tea');assert.equal(x.data[0].productId,10);assert.equal(x.data[0].variantId,11);assert.equal(x.data[0].variantCode,'P1-1');assert.equal(x.data[0].categoryName,'Drinks')}))
 test('product search enforces grants, input and result caps',()=>api(async(b,t,s,a)=>{assert.equal((await post(b,t,{searchStr:''})).status,422);s.truncated=true;assert.equal((await post(b,t,{searchStr:'tea'})).status,422);s.truncated=false;a.permissions[0]!.view=0;assert.equal((await post(b,t,{searchStr:'tea'})).status,403)}))
 test('product search returns an empty array when a valid term has no match',()=>api(async(b,t,s)=>{s.rows=[];const response=await post(b,t,{searchStr:'missing-product'}),body=await response.json()as any;assert.equal(response.status,200);assert.deepEqual(body.data,[])}))
+
+test('hot key picker opens with product and variant labels for hot key editors', () => api(async (base, token, store, auth) => {
+  auth.permissions[0] = { ...auth.permissions[0]!, feature: 'Settings', subFeature: 'Hot Keys', edit: 1, add: 0 }
+  store.truncated = true
+  const response = await post(base, token, { searchStr: '', hotKeyPicker: true })
+  assert.equal(response.status, 200)
+  assert.deepEqual((await response.json() as { data: unknown }).data, [{
+    productId: 10, variantId: 11, productCode: 'P1', productFullName: 'Green Tea',
+    variantCode: 'P1-1', eanCode: null, packSize: '100g',
+  }])
+  assert.equal((await post(base, token, { searchStr: 'tea' })).status, 403)
+  auth.permissions[0]!.edit = 0
+  assert.equal((await post(base, token, { searchStr: 'tea', hotKeyPicker: true })).status, 403)
+}))
