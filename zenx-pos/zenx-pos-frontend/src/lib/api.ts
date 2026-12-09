@@ -4,13 +4,13 @@ export const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.trim().replace(/
 
 export type BusinessType = { id: number; name: string }
 
-/** A subscription plan currently on sale, as managed by the super admin. */
+/** A subscription plan currently on sale, as managed by the super admin. Prices are null when super admin hides them. */
 export type Plan = {
   id: number
   name: string
   tagline: string | null
-  mrp: number
-  offerPrice: number
+  mrp: number | null
+  offerPrice: number | null
   discountPercent: number
   period: string
   modules: string[]
@@ -52,8 +52,8 @@ function toPlan(row: unknown): Plan | null {
   const value = row as Record<string, unknown>
   const name = text(value.name)
   const offerPrice = amount(value.offerPrice)
-  if (!name || offerPrice === null || value.active === false) return null
-  const mrp = amount(value.mrp) ?? offerPrice
+  if (!name || value.active === false) return null
+  const mrp = offerPrice === null ? null : amount(value.mrp) ?? offerPrice
   const modules = strings(value.modules)
   const labels = Array.isArray(value.moduleLabels) ? value.moduleLabels : []
   return {
@@ -71,13 +71,19 @@ function toPlan(row: unknown): Plan | null {
   }
 }
 
+/** How super admin shows plans: with prices, without prices ("contact us"), or not at all. */
+export type PlanDisplay = 'show' | 'contact' | 'hidden'
+
 /** Live plans in display order. Throws when they cannot be loaded, so callers can fall back. */
-export async function plans(): Promise<Plan[]> {
+export async function plans(): Promise<{ display: PlanDisplay; plans: Plan[] }> {
   const response = await fetch(`${apiBaseUrl}/plans`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) })
   if (!response.ok) throw new Error(`Plans request failed (${response.status}).`)
-  const body = (await response.json()) as { success?: boolean; data?: unknown }
+  const body = (await response.json()) as { success?: boolean; data?: unknown; display?: unknown }
   if (body.success === false || !Array.isArray(body.data)) throw new Error('Plans response was not understood.')
-  return body.data.map(toPlan).filter((plan): plan is Plan => plan !== null).sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
+  const display: PlanDisplay = body.display === 'contact' || body.display === 'hidden' ? body.display : 'show'
+  const list = body.data.map(toPlan).filter((plan): plan is Plan => plan !== null).sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
+  // A plan without a price can only be shown as "contact us".
+  return { display: display === 'show' && list.some(plan => plan.offerPrice === null) ? 'contact' : display, plans: display === 'hidden' ? [] : list }
 }
 
 /** Indian-style rupees: ₹249, ₹1,299, ₹1,299.50. */

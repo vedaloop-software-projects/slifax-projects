@@ -58,11 +58,12 @@ model Users {
   max_users Int?  @db.Int
   time_zone String?  @db.VarChar(64)
   whatsapp_enabled Int @default(1) @db.TinyInt
-  whatsapp_monthly_quota Int @default(0) @db.UnsignedInt
+  whatsapp_monthly_quota Int?  @db.UnsignedInt
   whatsapp_price_paise Int?  @db.UnsignedInt
   whatsapp_wallet_paise BigInt @default(0) @db.UnsignedBigInt
-  ai_daily_credits Int @default(50) @db.UnsignedInt
+  ai_daily_credits Int?  @db.UnsignedInt
   plan_id BigInt?  @db.UnsignedBigInt
+  plan_trial_ends_at DateTime?  @db.DateTime(0)
   back_table_sessions_client_id TableSessions[] @relation("table_sessions_client_id_foreign")
   back_kot_mast_client_id KotMast[] @relation("kot_mast_client_id_foreign")
   back_kot_tran_client_id KotTran[] @relation("kot_tran_client_id_foreign")
@@ -2888,6 +2889,26 @@ model SubscriptionPlans {
   updated_at DateTime?  @db.Timestamp(0)
   @@index([trash, status, sort_order], map: "subscription_plans_listing")
   @@map("subscription_plans")
+}
+
+model PlanRequests {
+  id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  client_id BigInt  @db.UnsignedBigInt
+  plan_id BigInt  @db.UnsignedBigInt
+  current_plan_id BigInt?  @db.UnsignedBigInt
+  status String @default("pending") @db.VarChar(20)
+  note String?  @db.VarChar(500)
+  review_note String?  @db.VarChar(500)
+  requested_by BigInt @default(0) @db.UnsignedBigInt
+  reviewed_by BigInt?  @db.UnsignedBigInt
+  reviewed_at DateTime?  @db.Timestamp(0)
+  starts_on DateTime?  @db.Date
+  ends_on DateTime?  @db.Date
+  created_at DateTime?  @db.Timestamp(0)
+  updated_at DateTime?  @db.Timestamp(0)
+  @@index([client_id, status], map: "plan_requests_client")
+  @@index([status, created_at], map: "plan_requests_queue")
+  @@map("plan_requests")
 }
 
 model AiUsage {
