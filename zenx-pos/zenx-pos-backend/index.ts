@@ -138,6 +138,7 @@ import { createSubscriptionRouter } from './routes/subscription/router.ts'
 import { createPlanAdminRouter, createPlanRouter } from './routes/plans/router.ts'
 import { PlanService } from './routes/plans/service.ts'
 import { PrismaPlanStore } from './models/plans/prisma-store.ts'
+import { PrismaPlanRequestStore } from './models/plans/request-store.ts'
 import { PurchaseMastersStore } from './models/purchase/masters-store.ts'
 import { PurchaseOrderStore } from './models/purchase/orders-store.ts'
 import { PurchaseReceiptStore } from './models/purchase/receipts-store.ts'
@@ -188,7 +189,7 @@ const passwordResetRequests = database ? new PasswordResetRequestService(new Pri
 const sessions = database ? new PrismaSessionStore(database.prisma) : undefined
 const platformSettings = database ? new PrismaPlatformSettingsStore(database.prisma) : undefined
 const registrations = database ? new PrismaRegistrationStore(database.prisma) : undefined
-const plans = database ? new PlanService(new PrismaPlanStore(database.prisma)) : undefined
+const plans = database ? new PlanService(new PrismaPlanStore(database.prisma), { requests: new PrismaPlanRequestStore(database.prisma), display: async () => (await platformSettings!.list()).plan_price_display }) : undefined
 const websiteEnquiryStore = database ? new PrismaWebsiteEnquiryStore(database.prisma) : undefined
 const websiteEnquiries = websiteEnquiryStore ? new WebsiteEnquiryService(websiteEnquiryStore, async () => (await plans!.offered()).map(plan => plan.name)) : undefined
 const websiteEnquiryEmails = websiteEnquiryStore ? new WebsiteEnquiryEmailWorker(websiteEnquiryStore, new SmtpWebsiteEnquiryEmailDelivery()) : undefined
@@ -276,7 +277,10 @@ const apiRouters = database ? (() => {
   createBillingRouter(auth, billing),
   createReportRouter(auth, reports),
   createIntegrationRouter(auth, integrations!),
-  createSubscriptionRouter(auth, subscription!, plans),
+  createSubscriptionRouter(auth, subscription!, plans, async current => {
+    const [messages, credits] = await Promise.all([whatsApp?.overview(current).catch(() => null) ?? null, ai.status(current).catch(() => null)])
+    return { whatsapp: messages ? { enabled: messages.enabled, freePerMonth: messages.quota, pricePerMessage: messages.price } : null, ai: credits ? { creditsPerDay: credits.daily } : null }
+  }),
   createPlanRouter(auth, plans!),
 
   // Purchase Management - sasi-dev

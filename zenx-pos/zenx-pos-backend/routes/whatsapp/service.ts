@@ -81,8 +81,8 @@ export class WhatsAppService {
   private async usage(account: Account) {
     const month = monthRange(this.now())
     const settings = await this.settings(account)
-    const [freeUsed, defaultPrice] = await Promise.all([this.store.freeUsed(account.client.id, month, this.holdSince()), this.store.defaultPricePaise()])
-    return { settings, month, freeUsed, pricePaise: settings.pricePaise ?? defaultPrice }
+    const [freeUsed, defaultPrice, defaultQuota] = await Promise.all([this.store.freeUsed(account.client.id, month, this.holdSince()), this.store.defaultPricePaise(), this.store.defaultMonthlyQuota()])
+    return { settings: { ...settings, monthlyQuota: settings.monthlyQuota ?? defaultQuota }, month, freeUsed, pricePaise: settings.pricePaise ?? defaultPrice }
   }
 
   async overview(account: Account) {
@@ -159,7 +159,7 @@ export class WhatsAppService {
     const orderId = `WAC_${account.client.id}_${Date.now()}_${randomUUID().slice(0, 8)}`.slice(0, 50)
     const { plan, campaignId } = await this.store.createCampaign({
       clientId: account.client.id, userId: account.user.id, templateId: template.id, templateName: template.name, content, recipients,
-      month: monthRange(this.now()), holdSince: this.holdSince(), defaultPricePaise: await this.store.defaultPricePaise(),
+      month: monthRange(this.now()), holdSince: this.holdSince(), defaultPricePaise: await this.store.defaultPricePaise(), defaultMonthlyQuota: await this.store.defaultMonthlyQuota(),
       mode: parsed.data.paymentMode, expectedAmountPaise: parsed.data.expectedAmountPaise, orderId,
     })
     const priced = (q: typeof plan.quote) => ({ ...q, amount: money(q.amountPaise), price: money(q.pricePaise) })
@@ -265,11 +265,11 @@ export class WhatsAppService {
     if (!settings) throw new ApiError(404, 'Client not found.')
     const zone = validTimeZone(settings.timeZone) ?? DEFAULT_TIME_ZONE
     const month = monthRange(this.now(), zone)
-    const [freeUsed, defaultPricePaise, recent] = await Promise.all([
-      this.store.freeUsed(clientId, month, this.holdSince()), this.store.defaultPricePaise(), this.store.walletTransactions(clientId, 1, 10),
+    const [freeUsed, defaultPricePaise, defaultQuota, recent] = await Promise.all([
+      this.store.freeUsed(clientId, month, this.holdSince()), this.store.defaultPricePaise(), this.store.defaultMonthlyQuota(), this.store.walletTransactions(clientId, 1, 10),
     ])
     return {
-      enabled: settings.enabled, monthlyQuota: settings.monthlyQuota, pricePaise: settings.pricePaise, price: settings.pricePaise === null ? null : money(settings.pricePaise),
+      enabled: settings.enabled, monthlyQuota: settings.monthlyQuota, defaultMonthlyQuota: defaultQuota, effectiveMonthlyQuota: settings.monthlyQuota ?? defaultQuota, pricePaise: settings.pricePaise, price: settings.pricePaise === null ? null : money(settings.pricePaise),
       defaultPrice: money(defaultPricePaise), effectivePrice: money(settings.pricePaise ?? defaultPricePaise), month: month.label, freeUsed,
       walletPaise: settings.walletPaise, wallet: money(settings.walletPaise),
       transactions: recent.rows.map(row => ({ ...row, id: Number(row.id), campaignId: row.campaignId === null ? null : Number(row.campaignId), amount: money(row.amountPaise), balanceAfter: money(row.balanceAfterPaise) })),
@@ -318,7 +318,8 @@ const blankToNull = (value: unknown) => value === '' || value === undefined ? nu
 const flag = z.preprocess(value => value === true || value === 1 || value === '1' || value === 'true', z.boolean())
 const clientSettingsSchema = z.object({
   enabled: flag,
-  monthlyQuota: z.coerce.number().int('Free messages must be a whole number.').min(0, 'Free messages cannot be negative.').max(1_000_000, 'At most 10,00,000 free messages a month.'),
+  // Blank uses the platform default.
+  monthlyQuota: z.preprocess(blankToNull, z.coerce.number().int('Free messages must be a whole number.').min(0, 'Free messages cannot be negative.').max(1_000_000, 'At most 10,00,000 free messages a month.').nullable()),
   // Rupees per paid message; blank uses the platform default.
   price: z.preprocess(blankToNull, z.coerce.number().min(0.01, 'Price must be at least ₹0.01.').max(100, 'Price can be at most ₹100.').refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'Use at most two decimals, such as 1.20.').nullable()),
 })

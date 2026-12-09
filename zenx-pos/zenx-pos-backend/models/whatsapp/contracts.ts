@@ -1,7 +1,7 @@
 import type { PaymentMode, Plan, Quote } from './plan.ts'
 
 export type WhatsAppSettings = {
-  enabled: boolean; monthlyQuota: number; pricePaise: number | null; walletPaise: number
+  enabled: boolean; monthlyQuota: number | null; pricePaise: number | null; walletPaise: number
   businessName: string; contactPerson: string | null; email: string | null; mobile: string
   // The store's IANA zone (null = Asia/Kolkata); the monthly quota follows its calendar.
   timeZone: string | null
@@ -19,7 +19,7 @@ export type Month = { gte: Date; lt: Date }
 
 export type CreateCampaignInput = {
   clientId: bigint; userId: bigint; templateId: bigint; templateName: string; content: CampaignContent
-  recipients: Recipient[]; month: Month; holdSince: Date; defaultPricePaise: number
+  recipients: Recipient[]; month: Month; holdSince: Date; defaultPricePaise: number; defaultMonthlyQuota: number
   mode: PaymentMode; expectedAmountPaise: number; orderId: string | null
 }
 
@@ -44,6 +44,8 @@ export type PaymentResult =
 export interface WhatsAppStore {
   settings(clientId: bigint): Promise<WhatsAppSettings | null>
   defaultPricePaise(): Promise<number>
+  // Free messages a month for stores without their own number (platform_settings whatsapp_monthly_quota).
+  defaultMonthlyQuota(): Promise<number>
   // Free messages used this month: sent or on their way, plus those held by unpaid checkouts started after `holdSince`.
   freeUsed(clientId: bigint, month: Month, holdSince: Date): Promise<number>
   templates(activeOnly: boolean): Promise<Template[]>
@@ -78,7 +80,7 @@ export interface WhatsAppStore {
 
   // Super admin.
   saveTemplate(id: bigint | null, input: TemplateInput, adminId: bigint): Promise<bigint>
-  setClientSettings(clientId: bigint, input: { enabled: boolean; monthlyQuota: number; pricePaise: number | null }, adminId: bigint): Promise<boolean>
+  setClientSettings(clientId: bigint, input: { enabled: boolean; monthlyQuota: number | null; pricePaise: number | null }, adminId: bigint): Promise<boolean>
   adjustWallet(clientId: bigint, amountPaise: number, note: string, adminId: bigint): Promise<number | null>
 }
 
