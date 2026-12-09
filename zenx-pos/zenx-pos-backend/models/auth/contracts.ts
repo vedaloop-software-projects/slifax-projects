@@ -21,8 +21,11 @@ export type Account = {
     endDate: Date | null
     // IANA zone of the store (users.time_zone); null means Asia/Kolkata.
     timeZone?: string | null
-    // Subscription plan (users.plan_id); null means no plan, so no module is locked.
+    // Subscription plan (users.plan_id); null means no plan, so every paid module is locked.
     planId?: bigint | null
+    // End of the store's one free trial of the paid modules (users.plan_trial_ends_at);
+    // null means the trial was never started.
+    planTrialEndsAt?: Date | null
   }
   businessType: string | null
   roleTitle: string | null

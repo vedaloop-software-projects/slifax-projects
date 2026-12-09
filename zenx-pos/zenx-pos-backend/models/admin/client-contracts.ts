@@ -10,7 +10,9 @@ export type ClientInput = {
   discountValue: number; gst: number; startDate: Date; endDate: Date; subscriptionDuration: number; subscriptionAmount: number
   subscriptionDiscountType: number; subscriptionDiscountValue: number; subscriptionGst: number; status: number; maxUsers: number | null; password?: string
   // WhatsApp (left unchanged when undefined).
-  whatsappEnabled?: number; whatsappMonthlyQuota?: number; whatsappPricePaise?: number | null
+  whatsappEnabled?: number; whatsappMonthlyQuota?: number | null; whatsappPricePaise?: number | null
+  // null: the platform default (platform_settings ai_daily_credits).
+  aiDailyCredits?: number | null
   // Subscription plan (users.plan_id); undefined leaves it unchanged, null clears it.
   planId?: bigint | null
 }
