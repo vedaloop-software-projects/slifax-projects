@@ -490,6 +490,7 @@
         {"name": "status", "type": "String", "native": "VarChar(20)", "attributes": ["@default(\"draft\")"]},
         {"name": "status_reason", "type": "String", "native": "VarChar(255)", "nullable": true},
         {"name": "credit_note_expected", "type": "Int", "native": "TinyInt", "attributes": ["@default(0)"]},
+        {"name": "update_product_master_prices", "type": "Int", "native": "TinyInt", "attributes": ["@default(0)"]},
         {"name": "excess_reason", "type": "String", "native": "VarChar(255)", "nullable": true},
         {"name": "tax_type", "type": "String", "native": "VarChar(10)", "attributes": ["@default(\"intra\")"]},
         {"name": "total_qty", "type": "Decimal", "native": "Decimal(15, 3)", "attributes": ["@default(0)"]},
