@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { KotTempTran, Prisma } from '@prisma/client'
-import { priceKotAutomaticOffers } from '../../../models/kot/automatic-offers.ts'
+import { priceKotAutomaticOffers } from '../../../models/kot/offers/automatic-offers.ts'
 import { withBusinessZone } from '../../../models/system/business-time.ts'
 
 test('POS product offers use active exact pairs and allocate a flat offer once across KOT rounds', async () => {

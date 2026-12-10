@@ -12,6 +12,7 @@ export type GrnLineInput = {
 export type GrnInput = {
   date: Date; poId: bigint | null; supplierId: bigint; invoiceAvailable: boolean; supplierInvoiceNo: string | null; supplierInvoiceDate: Date | null
   vehicleNo: string | null; remarks: string | null; creditNoteExpected: boolean; excessReason: string | null; lines: GrnLineInput[]
+  updateProductMasterPrices?: boolean
 }
 export type InvoiceLineInput = { grnLineId: bigint; qty: number; rate: number; discountPercent: number; discountAmount: number }
 export type InvoiceInput = {
@@ -69,10 +70,12 @@ export class PurchaseReceiptStore {
         grn_date: input.date, po_id: input.poId, supplier_id: input.supplierId, invoice_available: input.invoiceAvailable ? 1 : 0,
         supplier_invoice_no: input.supplierInvoiceNo, supplier_invoice_date: input.supplierInvoiceDate, vehicle_no: input.vehicleNo, remarks: input.remarks,
         credit_note_expected: input.creditNoteExpected ? 1 : 0, excess_reason: input.excessReason, tax_type: taxType, total_qty: totals.totalQty, free_qty: totals.freeQty,
+        update_product_master_prices: input.updateProductMasterPrices === undefined ? undefined : Number(input.updateProductMasterPrices),
         taxable_amount: totals.taxable, tax_amount: totals.tax, total_amount: round2(totals.taxable + totals.tax), updated_by: account.user.id, updated_at: now,
       }
       if (grn) {
-        await t.grns.update({ where: { id: grn.id }, data: header })
+        const updated = await t.grns.updateMany({ where: { id: grn.id, client_id: clientId, status: 'draft' }, data: header })
+        if (!updated.count) fail('Only a draft GRN can be edited.', 409)
         await t.grnLines.deleteMany({ where: { grn_id: grn.id } })
       } else {
         grn = await t.grns.create({ data: { ...header, client_id: clientId, grn_number: await nextNumber(t, clientId, 'GRN'), received_by: account.user.id, status: 'draft', created_by: account.user.id, created_at: now } })
@@ -101,9 +104,11 @@ export class PurchaseReceiptStore {
   // Stock goes up and the PO's received quantity moves, exactly once (status claim + row locks).
   private async postGrnIn(t: Tx, account: Account, id: bigint) {
     const clientId = account.client.id, now = new Date()
-    const grn = await t.grns.findFirst({ where: { id, client_id: clientId } })
-    if (!grn) fail('GRN was not found.', 404)
+    // Lock before reading the posting inputs so a concurrent draft save cannot leave stale data here.
+    const [existing] = await t.$queryRaw<Array<{ id: bigint }>>(Prisma.sql`SELECT id FROM grns WHERE id = ${id} AND client_id = ${clientId} FOR UPDATE`)
+    if (!existing) fail('GRN was not found.', 404)
     if (!await claimStatus(args => t.grns.updateMany(args), id, clientId, ['draft'], { status: 'posted', posted_by: account.user.id, posted_at: now, updated_at: now })) fail('This GRN is already posted or cancelled.', 409)
+    const grn = await t.grns.findFirstOrThrow({ where: { id, client_id: clientId } })
     const lines = await t.grnLines.findMany({ where: { grn_id: id }, orderBy: { line_num: 'asc' } })
     if (!lines.length) fail('Add at least one product first.')
     const info = await variantInfo(t, clientId, lines.map(line => line.variant_id), true)
@@ -129,6 +134,23 @@ export class PurchaseReceiptStore {
       await t.purchaseOrders.update({ where: { id: grn!.po_id }, data: { status: poStatusAfterReceipt([...map.values()]), updated_at: now } })
     }
     await moveStock(t, account, grn!.grn_date, lines.map(line => ({ productId: line.product_id, variantId: line.variant_id, purchase: num(line.accepted_qty), free: num(line.free_qty), name: info.get(line.variant_id)?.name ?? 'product' })))
+    if (grn!.update_product_master_prices === 1) {
+      const costs = new Map<bigint, { quantity: number; taxable: number }>()
+      for (const line of lines) {
+        const quantity = num(line.accepted_qty)
+        if (quantity <= 0) continue
+        const cost = costs.get(line.variant_id) ?? { quantity: 0, taxable: 0 }
+        cost.quantity += quantity
+        cost.taxable += num(line.taxable_amount)
+        costs.set(line.variant_id, cost)
+      }
+      for (const [variantId, cost] of costs) {
+        await t.productVariants.update({
+          where: { id: variantId, client_id: clientId },
+          data: { cost_price: round3(cost.taxable / cost.quantity), updated_by: Number(account.user.id), updated_at: now },
+        })
+      }
+    }
     await t.audits.create({ data: audit(account, 'edit', `Posted GRN ${docNumber('GRN', grn!.grn_number)}`, now) })
     return grn!
   }
@@ -215,6 +237,7 @@ export class PurchaseReceiptStore {
       supplier: supplier ? { id: supplier.id, code: supplier.supplier_code, name: supplier.supplier_name, gstin: supplier.gstin, creditDays: supplier.credit_days } : null,
       poId: grn.po_id, poNumber: order ? docNumber('PO', order.po_number) : null, invoiceAvailable: grn.invoice_available === 1, supplierInvoiceNo: grn.supplier_invoice_no,
       supplierInvoiceDate: dateText(grn.supplier_invoice_date), vehicleNo: grn.vehicle_no, remarks: grn.remarks, creditNoteExpected: grn.credit_note_expected === 1,
+      updateProductMasterPrices: grn.update_product_master_prices === 1,
       excessReason: grn.excess_reason, taxType: grn.tax_type, receivedBy: users.get(grn.received_by) ?? '', postedBy: grn.posted_by ? users.get(grn.posted_by) ?? '' : null,
       totals: { totalQty: num(grn.total_qty), freeQty: num(grn.free_qty), taxable: num(grn.taxable_amount), tax: num(grn.tax_amount), total: num(grn.total_amount) },
       lines: lines.map(line => {

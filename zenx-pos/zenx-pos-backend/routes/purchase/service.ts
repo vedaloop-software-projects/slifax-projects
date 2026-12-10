@@ -34,7 +34,8 @@ const dateString = z.string().trim().regex(/^\d{2}-\d{2}-\d{4}$/, 'Dates are DD-
 // An optional number: null, '' or missing mean "not given". These are checked before the
 // number, because z.coerce.number() would turn null and '' into 0.
 const optionalNumber = <T extends z.ZodType<number>>(schema: T) => z.union([z.null(), z.literal(''), schema]).optional().transform(value => (value === '' || value === undefined || value === null ? null : value as number))
-const flag = z.union([z.boolean(), z.literal(0), z.literal(1), z.literal('0'), z.literal('1')]).transform(value => value === true || value === 1 || value === '1').default(false)
+const optionalFlag = z.union([z.boolean(), z.literal(0), z.literal(1), z.literal('0'), z.literal('1')]).transform(value => value === true || value === 1 || value === '1')
+const flag = optionalFlag.default(false)
 
 // DD-MM-YYYY -> UTC midnight (the form @db.Date columns use).
 export function parseDate(value: string) {
@@ -144,7 +145,7 @@ const grnLine = z.object({
 const grnSchema = z.object({
   date: dateString.optional(), poId: optionalId, supplierId: id, invoiceAvailable: flag, supplierInvoiceNo: optionalText(50),
   supplierInvoiceDate: z.union([dateString, z.literal(''), z.null()]).optional(), vehicleNo: optionalText(30), remarks: optionalText(2000),
-  creditNoteExpected: flag, excessReason: optionalText(255), lines: z.array(grnLine).min(1, 'Add at least one product.').max(500), post: flag,
+  creditNoteExpected: flag, updateProductMasterPrices: optionalFlag.optional(), excessReason: optionalText(255), lines: z.array(grnLine).min(1, 'Add at least one product.').max(500), post: flag,
 }).refine(value => !value.invoiceAvailable || (!!value.supplierInvoiceNo && !!value.supplierInvoiceDate), { message: 'Enter the supplier invoice number and date.', path: ['supplierInvoiceNo'] })
 
 const discount = z.object({ type: z.enum(['percent', 'amount']).default('percent'), value: money.default(0) }).default({ type: 'percent', value: 0 })
