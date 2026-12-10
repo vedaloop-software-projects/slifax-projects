@@ -14,7 +14,7 @@ import {
   type BillBusterSelection,
 } from "./bill-buster.ts";
 import { findKotCoupon, listKotCoupons, priceKotCoupon } from "./coupon.ts";
-import { priceKotAutomaticOffers, type OfferLine } from "./automatic-offers.ts";
+import { priceKotAutomaticOffers, type OfferLine } from "./offers/automatic-offers.ts";
 import {
   decrementVariantStock,
   incrementVariantStock,

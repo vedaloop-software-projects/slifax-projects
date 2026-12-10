@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { KotTempTran, Prisma } from '@prisma/client'
-import { priceKotHappyHours } from '../../../models/kot/happy-hours.ts'
+import { priceKotHappyHours } from '../../../models/kot/offers/happy-hours.ts'
 import { withBusinessZone } from '../../../models/system/business-time.ts'
 
 const date = (value: string) => new Date(`${value}T00:00:00Z`)
