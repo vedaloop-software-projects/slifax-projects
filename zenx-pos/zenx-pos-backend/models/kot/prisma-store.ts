@@ -52,7 +52,7 @@ export class PrismaKotStore implements KotStore {
           id: n(x.id),
           categoryCode: x.category_code,
           categoryName: x.category_name,
-          printerPath: x.printer_path,
+          printerPath: x.printer_address ?? x.printer_path,
           productCount: productCounts.get(x.id) ?? 0,
           subCategoryCount: subs.filter((y) => y.category_id === x.id).length,
           subCategories: subs
@@ -1180,6 +1180,7 @@ export class PrismaKotStore implements KotStore {
           .map((x) => ({
             kotTranId: n(x.id),
             productId: n(x.product_id),
+            categoryId: n(products.find(p => p.id === x.product_id)?.category_id ?? 0n) || null,
             productFullName:
               products.find((p) => p.id === x.product_id)?.product_full_name ??
               null,

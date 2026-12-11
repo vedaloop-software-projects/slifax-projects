@@ -13,6 +13,10 @@ export class PrismaSettingsStore implements SettingsStore {
     return {
       printerPath:value?.printer_path??null, networkPath:value?.network_path??null,
       kotPrinterPath:value?.kot_printer_path??null, barcodePath:value?.barcode_path??null,
+      kotPrinterRouting: value?.kot_printer_routing === 'off' || value?.kot_printer_routing === 'shared' ||
+        value?.kot_printer_routing === 'separate' || value?.kot_printer_routing === 'category'
+        ? value.kot_printer_routing : undefined,
+      billItemGrouping: value?.bill_item_grouping === 'category' ? 'category' : 'normal',
       barcodePrinterName:value?.barcode_printer_name??null, barcodePort:value?.barcode_port??null,
       weighingMachineBrand:value?.weighing_machine_brand??null, weighingMachinePort:value?.weighing_machine_port??null,
       printMode:value?.print_mode==='image'?'image':'escpos', paperWidth:value?.paper_width===58?58:80,
@@ -27,7 +31,7 @@ export class PrismaSettingsStore implements SettingsStore {
   async saveHardware(a:Account,v:HardwareInput) {
     await this.p.$transaction(async t=>{
       const current=await t.hardwareSettings.findFirst({where:{client_id:a.client.id}}),n=new Date();
-      const data={printer_path:v.printerPath,network_path:v.networkPath,kot_printer_path:v.kotPrinterPath,barcode_path:v.barcodePath,barcode_printer_name:v.barcodePrinterName,barcode_port:v.barcodePort,weighing_machine_brand:v.weighingMachineBrand,weighing_machine_port:v.weighingMachinePort,print_mode:v.printMode??'escpos',paper_width:v.paperWidth??80,weighing_baud_rate:v.weighingBaudRate??9600,weighing_data_bits:v.weighingDataBits??8,weighing_stop_bits:v.weighingStopBits??1,weighing_parity:v.weighingParity??'none',cash_drawer:v.cashDrawer,cash_drawer_pin:v.cashDrawerPin??0,open_drawer_after_sale:v.openDrawerAfterSale??1};
+      const data={printer_path:v.printerPath,network_path:v.networkPath,kot_printer_path:v.kotPrinterPath,kot_printer_routing:v.kotPrinterRouting,bill_item_grouping:v.billItemGrouping,barcode_path:v.barcodePath,barcode_printer_name:v.barcodePrinterName,barcode_port:v.barcodePort,weighing_machine_brand:v.weighingMachineBrand,weighing_machine_port:v.weighingMachinePort,print_mode:v.printMode??'escpos',paper_width:v.paperWidth??80,weighing_baud_rate:v.weighingBaudRate??9600,weighing_data_bits:v.weighingDataBits??8,weighing_stop_bits:v.weighingStopBits??1,weighing_parity:v.weighingParity??'none',cash_drawer:v.cashDrawer,cash_drawer_pin:v.cashDrawerPin??0,open_drawer_after_sale:v.openDrawerAfterSale??1};
       if(current)await t.hardwareSettings.update({where:{id:current.id},data:{...data,updated_by:Number(a.user.id),updated_at:n}});
       else await t.hardwareSettings.create({data:{client_id:a.client.id,...data,created_by:Number(a.user.id),created_at:n}});
       await t.audits.create({data:audit(a,current?'update':'add',`Hardware settings ${current?'update':'add'}`,n)});

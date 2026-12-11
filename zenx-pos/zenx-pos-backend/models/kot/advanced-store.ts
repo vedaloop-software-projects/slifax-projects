@@ -998,7 +998,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               client_id: c,
               id: { in: rows.map((row) => row.product_id) },
             },
-            select: { id: true, product_full_name: true, dietary_type: true },
+            select: { id: true, product_full_name: true, dietary_type: true, category_id: true },
           }),
           this.p.productVariants.findMany({
             where: {
@@ -1020,6 +1020,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             ...row,
             productName:
               productById.get(row.product_id)?.product_full_name ?? null,
+            categoryId: Number(productById.get(row.product_id)?.category_id ?? 0) || null,
             dietaryType:
               productById.get(row.product_id)?.dietary_type ?? "not_applicable",
             packSize: variantById.get(row.variant_id)?.pack_size ?? null,
