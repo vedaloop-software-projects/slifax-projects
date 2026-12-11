@@ -2,6 +2,7 @@ import { hash } from 'bcryptjs'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import type { AdminIdentity } from './contracts.ts'
 import type { ClientAdminStore, ClientInput, ClientListFilter, PaymentInput } from './client-contracts.ts'
+import { PURCHASE_FEATURE, purchaseFeature } from '../access/purchase.ts'
 
 type Db = PrismaClient | Prisma.TransactionClient
 const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
@@ -27,7 +28,8 @@ export class PrismaClientAdminStore implements ClientAdminStore {
     const [businessTypes, states, features, subFeatures, plans] = await Promise.all([
       this.prisma.businessTypes.findMany({ where: { status: 1, trash: 0 }, orderBy: { business_type: 'asc' } }),
       this.prisma.states.findMany({ where: { status: 1, trash: 0 }, orderBy: { state_name: 'asc' } }),
-      this.prisma.features.findMany({ where: { status: 1, trash: 0 }, orderBy: { priority: 'asc' } }),
+      // Purchase is left out: the store's plan opens it, and each role's access is set in the app.
+      this.prisma.features.findMany({ where: { status: 1, trash: 0, feature: { not: PURCHASE_FEATURE } }, orderBy: { priority: 'asc' } }),
       this.prisma.subFeatures.findMany({ where: { status: 1, trash: 0 }, orderBy: { priority: 'asc' } }),
       this.prisma.subscriptionPlans.findMany({ where: { trash: 0 }, orderBy: [{ sort_order: 'asc' }, { id: 'asc' }], select: { id: true, plan_name: true, offer_price: true, status: true } }),
     ])
@@ -76,7 +78,7 @@ export class PrismaClientAdminStore implements ClientAdminStore {
     const subs = await db.subFeatures.findMany({ where: { id: { in: requestedSubs }, status: 1, trash: 0 } })
     if (subs.length !== requestedSubs.length) throw new Error('INVALID_FEATURE_SELECTION')
     const allFeatureIds = [...new Set([...requestedFeatures, ...subs.map((sub) => sub.feature_id)].map(String))].map(BigInt)
-    const features = await db.features.findMany({ where: { id: { in: allFeatureIds }, status: 1, trash: 0 } })
+    const features = await db.features.findMany({ where: { id: { in: allFeatureIds }, status: 1, trash: 0, feature: { not: PURCHASE_FEATURE } } })
     if (features.length !== allFeatureIds.length) throw new Error('INVALID_FEATURE_SELECTION')
     return { features, subs }
   }
@@ -90,8 +92,10 @@ export class PrismaClientAdminStore implements ClientAdminStore {
       db.clientFeatures.findMany({ where: { client_id: id } }),
       db.clientRoleFeatures.findMany({ where: { client_id: id } }),
     ])
-    await db.clientFeatures.updateMany({ where: { client_id: id }, data: { status: 0, updated_by: Number(actor.id), updated_at: now } })
-    await db.clientRoleFeatures.updateMany({ where: { client_id: id }, data: { status: 0, updated_by: Number(actor.id), updated_at: now } })
+    // Purchase access set by the store in Access Levels is not touched here.
+    const purchase = await purchaseFeature(db), others = purchase ? { feature_id: { not: purchase.feature.id } } : {}
+    await db.clientFeatures.updateMany({ where: { client_id: id, ...others }, data: { status: 0, updated_by: Number(actor.id), updated_at: now } })
+    await db.clientRoleFeatures.updateMany({ where: { client_id: id, ...others }, data: { status: 0, updated_by: Number(actor.id), updated_at: now } })
     const featureKey = (featureId: bigint, subFeatureId: bigint) => `${featureId}:${subFeatureId}`
     const existingFeatureMap = new Map(existingFeatures.map((row) => [featureKey(row.feature_id, row.sub_feature_id), row]))
     const selectedFeatureIds = entries.map((entry) => existingFeatureMap.get(featureKey(entry.featureId, entry.subFeatureId))?.id).filter((value): value is bigint => value !== undefined)
@@ -120,6 +124,9 @@ export class PrismaClientAdminStore implements ClientAdminStore {
         await tx.clientFeatures.createMany({ data: entries.map((item) => ({ client_id: client.id, feature_id: item.feature, sub_feature_id: item.sub, status: 1, created_by: Number(actor.id), updated_by: Number(actor.id), created_at: now, updated_at: now })) })
         await tx.clientRoleFeatures.createMany({ data: entries.map((item) => ({ client_id: client.id, role_id: role.id, feature_id: item.feature, sub_feature_id: item.sub, is_add: 1, is_edit: 1, is_view: 1, status: 1, trash: 0, created_by: Number(user.id), updated_by: Number(user.id), created_at: now, updated_at: now })) })
       }
+      // The Admin role starts with every purchase screen; the plan decides whether Purchase opens.
+      const purchase = await purchaseFeature(tx)
+      if (purchase?.subFeatures.length) await tx.clientRoleFeatures.createMany({ data: purchase.subFeatures.map((sub) => ({ client_id: client.id, role_id: role.id, feature_id: purchase.feature.id, sub_feature_id: sub.id, is_add: 1, is_edit: 1, is_view: 1, status: 1, trash: 0, created_by: Number(user.id), updated_by: Number(user.id), created_at: now, updated_at: now })) })
       if (initialPayments.length) await tx.clientPayments.createMany({ data: initialPayments.map((payment) => ({ client_id: client.id, paid_amount: payment.amount, payment_mode: payment.mode, reference_number: payment.reference, payment_date: payment.date, payment_type: payment.type, subscription_duration: input.subscriptionDuration, created_by: Number(actor.id), updated_by: Number(actor.id), created_at: now, updated_at: now })) })
       await tx.audits.create({ data: { client_id: client.id, user_id: user.id, type: 'add', description: 'Admin role access levels added during secure client provisioning', created_at: now, updated_at: now } })
       return client.id

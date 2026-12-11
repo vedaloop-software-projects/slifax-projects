@@ -1,3 +1,4 @@
+import type { PurchaseAccess } from '../access/purchase.ts'
 export type Account = {
   user: {
     id: bigint
@@ -51,6 +52,8 @@ export interface AuthStore {
   findAccountByLogin(login: string): Promise<Account | null>
   findAccountByIdentity(userId: bigint, clientId: bigint): Promise<Account | null>
   listPermissions(clientId: bigint, roleId: number): Promise<PermissionRow[]>
+  // The purchase screens the role may use (Access Levels → Purchase); see models/access/purchase.ts.
+  listPurchaseAccess?(clientId: bigint, roleId: number): Promise<PurchaseAccess>
   getProfile(clientId: bigint): Promise<Profile | null>
   recordAudit(account: Account, type: string, description: string): Promise<void>
   changePassword(account: Account, expectedHash: string, passwordHash: string): Promise<Date>

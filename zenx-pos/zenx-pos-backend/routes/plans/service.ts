@@ -228,11 +228,21 @@ export class PlanService {
     return this.requestView((await store.find(id))!, true)
   }
 
+  // Whether the store may use the module now: its plan includes it, or the free trial is running.
+  async hasModule(account: Account, module: PlanModule) {
+    if (this.trialOf(account).active) return true
+    return Boolean((await this.planOf(account))?.modules.includes(module))
+  }
+
+  // Names of the active plans that include the module (e.g. ['Premium']).
+  async plansWith(module: PlanModule) {
+    return (await this.plans()).filter(plan => plan.active && plan.modules.includes(module)).map(plan => plan.name)
+  }
+
   async requireModule(account: Account, module: PlanModule) {
-    if (this.trialOf(account).active) return
+    if (await this.hasModule(account, module)) return
     const plan = await this.planOf(account)
-    if (plan?.modules.includes(module)) return
-    const upgrades = (await this.plans()).filter(other => other.active && other.modules.includes(module)).map(other => other.name)
+    const upgrades = await this.plansWith(module)
     const where = upgrades.length ? ` It is included in the ${upgrades.join(' and ')} plan${upgrades.length > 1 ? 's' : ''}.` : ''
     const label = PLAN_MODULES[module].toLowerCase()
     throw new ApiError(403, plan

@@ -3,6 +3,7 @@ import type { ClientUsers, Prisma, PrismaClient } from '@prisma/client'
 import type { Account, AuthStore, PermissionRow, Profile } from './contracts.ts'
 import type { JsonCache } from '../cache/cache-aside.ts'
 import { profileCacheKey } from '../cache/cache-aside.ts'
+import { loadPurchaseAccess } from '../access/purchase.ts'
 
 type Client = PrismaClient | Prisma.TransactionClient
 
@@ -69,6 +70,8 @@ export class PrismaAuthStore implements AuthStore {
     })
     return this.assemble(this.prisma, user)
   }
+
+  listPurchaseAccess(clientId: bigint, roleId: number) { return loadPurchaseAccess(this.prisma, clientId, BigInt(roleId)) }
 
   async listPermissions(clientId: bigint, roleId: number): Promise<PermissionRow[]> {
     const [rawGrants, enabled] = await Promise.all([
