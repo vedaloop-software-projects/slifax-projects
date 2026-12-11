@@ -842,6 +842,58 @@ export class PrismaKotStore implements KotStore {
     }, { isolationLevel: "ReadCommitted" });
   }
 
+  async assignCustomer(a: Account, sessionId: bigint, customerId: bigint | null, previousCustomerId?: bigint) {
+    return this.p.$transaction(async tx => {
+      const clientId = a.client.id;
+      await lockDining(tx, clientId);
+      const session = await tx.tableSessions.findFirst({
+        where: { id: sessionId, client_id: clientId, session_status: 1, checkout_time: null },
+        select: { customer_id: true, reservation_id: true },
+      });
+      if (!session) return "session_missing" as const;
+      if (customerId === null) {
+        if (session.reservation_id !== null) return "reservation_customer" as const;
+        if (session.customer_id !== null && session.customer_id !== previousCustomerId) return "customer_assigned" as const;
+        if (session.customer_id !== null) {
+          const now = new Date();
+          const updated = await tx.tableSessions.updateMany({
+            where: { id: sessionId, client_id: clientId, session_status: 1, checkout_time: null, customer_id: session.customer_id },
+            data: { customer_id: null, updated_by: a.user.id, updated_at: now },
+          });
+          if (!updated.count) return "session_missing" as const;
+          await tx.kotTempTran.updateMany({
+            where: { client_id: clientId, table_session_id: sessionId, customer_id: session.customer_id },
+            data: { customer_id: null, updated_at: now },
+          });
+        }
+        return { customerId: null, customerName: null, customerMobile: null, customerType: null };
+      }
+      if (session.customer_id !== null && session.customer_id !== customerId) return "customer_assigned" as const;
+      const customer = await tx.customers.findFirst({
+        where: { id: customerId, client_id: clientId, status: 1, trash: 0 },
+        select: { id: true, customer_name: true, mobile: true, customer_type: true },
+      });
+      if (!customer) return "customer_missing" as const;
+      if (session.customer_id === null) {
+        const updated = await tx.tableSessions.updateMany({
+          where: { id: sessionId, client_id: clientId, session_status: 1, checkout_time: null, customer_id: null },
+          data: { customer_id: customer.id, updated_by: a.user.id, updated_at: new Date() },
+        });
+        if (!updated.count) return "session_missing" as const;
+      }
+      await tx.kotTempTran.updateMany({
+        where: { client_id: clientId, table_session_id: sessionId, customer_id: null },
+        data: { customer_id: customer.id, updated_at: new Date() },
+      });
+      return {
+        customerId: n(customer.id),
+        customerName: customer.customer_name,
+        customerMobile: customer.mobile,
+        customerType: customer.customer_type,
+      };
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
   async startSession(
     a: Account,
     i: {
