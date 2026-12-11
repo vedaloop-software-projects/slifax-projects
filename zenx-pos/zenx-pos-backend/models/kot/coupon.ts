@@ -1,4 +1,5 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
+import type { CouponEligibility } from '../coupon/contracts.ts'
 import { businessCalendarDay } from '../system/business-time.ts'
 import { cents } from './complimentary.ts'
 
@@ -7,11 +8,26 @@ function activeCoupons(clientId: bigint) {
   return { client_id: clientId, status: 1, from_date: { lte: today }, to_date: { gte: today } }
 }
 
-export async function findKotCoupon(db: Prisma.TransactionClient, clientId: bigint, code: string, billAmount: number) {
+type CouponCustomer = { id: bigint; type: number }
+
+export function assertCouponEligibility(value: Prisma.JsonValue | undefined, customer: CouponCustomer | null) {
+  const eligibility = value as CouponEligibility | null | undefined
+  if (eligibility == null || eligibility.mode === 'all') return
+  if (customer && (
+    (eligibility.mode === 'selected' && eligibility.customerIds.includes(Number(customer.id))) ||
+    (eligibility.mode === 'segments' && eligibility.customerTypes.some(type => type === customer.type))
+  )) return
+  throw new Error('Coupon is not available for this customer.')
+}
+
+export async function findKotCoupon(db: Prisma.TransactionClient, clientId: bigint, code: string, billAmount: number, customer?: CouponCustomer | null | (() => Promise<CouponCustomer | null>)) {
   const coupon = await db.coupons.findFirst({
     where: { ...activeCoupons(clientId), coupon_code: code },
   })
   if (!coupon || billAmount < Number(coupon.min_amount)) throw new Error('Coupon is not applicable.')
+  if (coupon.customer_eligibility != null) {
+    assertCouponEligibility(coupon.customer_eligibility, typeof customer === 'function' ? await customer() : customer ?? null)
+  }
   const percentage = Number(coupon.discount_percentage)
   const value = percentage > 0 ? billAmount * percentage / 100 : Number(coupon.discount_value)
   return { id: coupon.id, code: coupon.coupon_code, discountAmount: Math.min(value, billAmount) }
@@ -21,13 +37,26 @@ type Line = { id: bigint; amount: unknown; discount_amount: unknown; gst_percent
 const base = (row: Line) => Math.max(0, cents(Number(row.amount) - Number(row.discount_amount)))
 const eligibleSubtotal = (rows: Line[]) => rows.reduce((sum, row) => sum + base(row), 0)
 
-export async function listKotCoupons(db: Prisma.TransactionClient, clientId: bigint, rows: Line[], search: string, page: number) {
+export async function listKotCoupons(db: Prisma.TransactionClient, clientId: bigint, rows: Line[], search: string, page: number, customer: CouponCustomer | null = null) {
   const subtotal = eligibleSubtotal(rows)
   if (!subtotal) return { coupons: [], pagination: { lastPage: 1 } }
   const where: Prisma.CouponsWhereInput = {
     ...activeCoupons(clientId),
     min_amount: { lte: subtotal / 100 },
     AND: [
+      { OR: [
+        { customer_eligibility: { equals: Prisma.DbNull } },
+        ...(customer ? [
+          { AND: [
+            { customer_eligibility: { path: '$.mode', equals: 'selected' } },
+            { customer_eligibility: { path: '$.customerIds', array_contains: Number(customer.id) } },
+          ] },
+          { AND: [
+            { customer_eligibility: { path: '$.mode', equals: 'segments' } },
+            { customer_eligibility: { path: '$.customerTypes', array_contains: customer.type } },
+          ] },
+        ] : []),
+      ] },
       { OR: [{ discount_percentage: { gte: 50 / subtotal } }, { discount_value: { gte: 0.005 } }] },
       ...(search ? [{ OR: [{ coupon_code: { contains: search } }, { coupon_name: { contains: search } }] }] : []),
     ],
@@ -48,10 +77,10 @@ export async function listKotCoupons(db: Prisma.TransactionClient, clientId: big
 }
 
 export async function priceKotCoupon<T extends Line>(
-  db: Prisma.TransactionClient, clientId: bigint, code: string, rows: T[], exclusiveTax: boolean,
+  db: Prisma.TransactionClient, clientId: bigint, code: string, rows: T[], exclusiveTax: boolean, customer: CouponCustomer | null = null,
 ) {
   const subtotal = eligibleSubtotal(rows)
-  const coupon = await findKotCoupon(db, clientId, code, subtotal / 100)
+  const coupon = await findKotCoupon(db, clientId, code, subtotal / 100, customer)
   const discount = cents(coupon.discountAmount)
   if (discount <= 0) throw new Error('Coupon has no discount on this bill.')
   let allocated = 0
