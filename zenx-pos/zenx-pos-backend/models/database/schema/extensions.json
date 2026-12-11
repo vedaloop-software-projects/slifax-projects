@@ -1,4 +1,7 @@
 {
+  "coupons": [
+    { "name": "customer_eligibility", "type": "Json", "native": "Json", "nullable": true }
+  ],
   "kot_temp_tran": [
     { "name": "discount_components", "type": "Json", "native": "Json", "nullable": true }
   ],

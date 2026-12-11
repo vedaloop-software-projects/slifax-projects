@@ -1177,6 +1177,7 @@ CREATE TABLE `coupons` (
     `updated_by` INTEGER NOT NULL DEFAULT 0,
     `created_at` TIMESTAMP(0) NULL,
     `updated_at` TIMESTAMP(0) NULL,
+    `customer_eligibility` JSON NULL,
 
     INDEX `coupons_client_id_index`(`client_id`),
     INDEX `coupons_from_date_to_date_index`(`from_date`, `to_date`),
