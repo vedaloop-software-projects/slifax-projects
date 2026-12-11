@@ -4,6 +4,7 @@ import { decodeJwt, jwtVerify, SignJWT } from 'jose'
 import { z } from 'zod'
 import type { AuthConfig } from '../../models/auth/config.ts'
 import type { Account, AuthStore, PermissionRow } from '../../models/auth/contracts.ts'
+import type { PurchaseAccess } from '../../models/access/purchase.ts'
 import type { PlatformSettingsStore, SessionStore } from '../../models/platform/contracts.ts'
 import type { IpLocator } from '../../models/platform/geo.ts'
 import { businessDateText, DEFAULT_TIME_ZONE, validTimeZone, zonedParts } from '../../models/system/business-time.ts'
@@ -133,13 +134,19 @@ export class AuthService {
       .setIssuedAt().setExpirationTime(this.config.jwtLifetime).sign(this.config.jwtSecret)
   }
 
-  private user(account: Account, permissions: PermissionRow[], token?: string, priority = false, renewalRequired = false) {
+  private async purchaseAccess(account: Account) {
+    return await this.store.listPurchaseAccess?.(account.user.clientId, account.user.roleId) ?? {}
+  }
+
+  // purchaseAccess: purchase screens the role may use ({ orders: { view, add, edit }, ... });
+  // the primary admin uses them all. The store's plan decides whether Purchase opens at all.
+  private user(account: Account, permissions: PermissionRow[], token?: string, priority = false, renewalRequired = false, purchaseAccess: PurchaseAccess = {}) {
     return {
       id: safeId(account.user.id), name: account.user.name, mobile: account.user.mobile, email: account.user.email,
       businessTypeId: account.client.businessTypeId, businessType: account.businessType,
       roleId: account.user.roleId, roleTitle: account.roleTitle, isAdmin: account.user.isAdmin ?? 0, clientId: safeId(account.client.id),
       businessName: account.client.businessName, logo: account.client.logo, address: account.client.address,
-      city: account.client.city, ...(token ? { token } : {}), renewalRequired, permissions: groupPermissions(permissions, priority),
+      city: account.client.city, ...(token ? { token } : {}), renewalRequired, permissions: groupPermissions(permissions, priority), purchaseAccess,
     }
   }
 
@@ -150,8 +157,8 @@ export class AuthService {
     if (!account?.user.passwordHash || !await compare(parsed.data.password, normalizeLaravelHash(account.user.passwordHash))) {
       throw new ApiError(422, 'Invalid email/mobile or password.')
     }
-    const permissions = await this.store.listPermissions(account.user.clientId, account.user.roleId)
-    if (permissions.length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')
+    const [permissions, purchaseAccess] = await Promise.all([this.store.listPermissions(account.user.clientId, account.user.roleId), this.purchaseAccess(account)])
+    if (permissions.length === 0 && Object.keys(purchaseAccess).length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')
     const sessionId = this.sessions ? randomBytes(32).toString('hex') : undefined
     const token = await this.token(account, sessionId)
     if (this.sessions && sessionId) {
@@ -176,7 +183,7 @@ export class AuthService {
     await this.rememberTimeZone(account, context.ip ?? null)
     await this.store.recordAudit(account, 'login', `${account.user.name ?? 'User'} logged in`)
     const contract = await this.contract(account)
-    return { user: { ...this.user(account, permissions, token, false, !contract.active), contract: { endDate: contract.endDate, inGrace: contract.inGrace, graceEndsOn: contract.graceEndsOn, graceDaysLeft: contract.graceDaysLeft, daysLeft: contract.daysLeft }, ...this.clock(account) } }
+    return { user: { ...this.user(account, permissions, token, false, !contract.active, purchaseAccess), contract: { endDate: contract.endDate, inGrace: contract.inGrace, graceEndsOn: contract.graceEndsOn, graceDaysLeft: contract.graceDaysLeft, daysLeft: contract.daysLeft }, ...this.clock(account) } }
   }
 
   // The store's zone comes from the IP lookup at its first login and is then kept; super
@@ -264,9 +271,9 @@ export class AuthService {
 
   async permissions(account: Account) {
     await this.assertContract(account)
-    const rows = await this.store.listPermissions(account.user.clientId, account.user.roleId)
-    if (rows.length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')
-    return { user: this.user(account, rows, undefined, true) }
+    const [rows, purchaseAccess] = await Promise.all([this.store.listPermissions(account.user.clientId, account.user.roleId), this.purchaseAccess(account)])
+    if (rows.length === 0 && Object.keys(purchaseAccess).length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')
+    return { user: this.user(account, rows, undefined, true, false, purchaseAccess) }
   }
 
   async profile(account: Account) {

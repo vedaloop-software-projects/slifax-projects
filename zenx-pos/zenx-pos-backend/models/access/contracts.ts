@@ -4,6 +4,8 @@ export type PermissionValue = { status: number; isAdd: number; isEdit: number; i
 export type FeatureAccess = PermissionValue & {
   featureId: bigint
   featureName: string
+  // 'purchase': the Purchase entry, offered to every store and unlocked by its plan.
+  module?: 'purchase'
   subFeatures: (PermissionValue & { subFeatureId: bigint; subFeatureName: string })[]
 }
 export type BillingAccess = { allowDiscount: number; allowPriceOverride: number; allowRefund: number }
@@ -12,5 +14,6 @@ export type AccessSave = { roleId: bigint; billingAccess: BillingAccess; feature
 
 export interface AccessStore {
   getRoleAccess(clientId: bigint, roleId: bigint): Promise<AccessData | null>
-  saveRoleAccess(account: Account, value: AccessSave): Promise<'saved' | 'role_missing' | 'feature_invalid' | 'subfeature_invalid'>
+  // keep: features left out of value whose saved rows stay exactly as they are.
+  saveRoleAccess(account: Account, value: AccessSave, keep?: bigint[]): Promise<'saved' | 'role_missing' | 'feature_invalid' | 'subfeature_invalid'>
 }
