@@ -1099,6 +1099,7 @@ model Coupons {
   updated_by Int @default(0) @db.Int
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  customer_eligibility Json?  @db.Json
   @@unique([coupon_code], map: "coupons_coupon_code_unique")
   @@index([client_id], map: "coupons_client_id_index")
   @@index([from_date, to_date], map: "coupons_from_date_to_date_index")

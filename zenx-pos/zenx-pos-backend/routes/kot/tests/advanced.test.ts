@@ -768,6 +768,8 @@ test('POS Recall lists all suspended bills after the Retail-style empty search i
 });
 
 test('POS checkout previews and saves the coupon with the bill, line discount and GST', async () => {
+  let eligibility: { mode: 'selected'; customerIds: number[] } | { mode: 'segments'; customerTypes: number[] } | null = null;
+  let customerType = 1;
   const rows = [{
     id: 1n, product_id: 10n, variant_id: 20n, table_session_id: null,
     amount: 200, price: 200, qty: 1, discount_amount: 0, gst_amount: 10, gst_percentage: 5,
@@ -786,11 +788,17 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
     happyHours: { findMany: async () => [{ id: 1n, discount_percentage: 10 }] },
     groupWiseHappyHours: { findMany: async () => [] },
     childHappyHours: { findMany: async () => [] },
+    customers: { findFirst: async ({ where }: { where: { id: bigint; client_id: bigint; status: number; trash: number } }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.status, 1);
+      assert.equal(where.trash, 0);
+      return { customer_type: where.id === 30n ? customerType : 1, discount: 0 };
+    } },
     coupons: { findFirst: async ({ where }: { where: Record<string, unknown> }) => {
       assert.equal(where.client_id, 7n);
       assert.equal(where.status, 1);
       assert.equal(where.coupon_code, 'SAVE10');
-      return active ? { id: 5n, coupon_code: 'SAVE10', min_amount: 100, discount_percentage: 10 } : null;
+      return active ? { id: 5n, coupon_code: 'SAVE10', min_amount: 100, discount_percentage: 10, customer_eligibility: eligibility } : null;
     } },
     paymentModes: { findMany: async () => [{ id: 1n }] },
     kotBillMast: { findFirst: async () => null, create: async ({ data }: { data: Record<string, unknown> }) => {
@@ -826,9 +834,30 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
   assert.deepEqual(await service.execute('applyCoupon', account, { checkout: true, couponCode }), {
     id: 5n, code: couponCode, discountAmount: 20, lines: [{ id: '1', discount: 20, tax: 9 }],
   });
-  const save = () => service.execute('saveTakeawayBill', account, {
-    billType: 2, couponCode, totalAmount: 189, payment: [{ paymentModeId: 1, amount: 189 }],
+  const preview = (customerId?: number) => service.execute('applyCoupon', account, {
+    checkout: true, couponCode, ...(customerId ? { customerId } : {}),
   });
+  const save = (customerId?: number) => service.execute('saveTakeawayBill', account, {
+    billType: 2, couponCode, totalAmount: 189, payment: [{ paymentModeId: 1, amount: 189 }],
+    ...(customerId ? { customerId } : {}),
+  });
+  eligibility = { mode: 'selected', customerIds: [30, 32] };
+  await preview(30);
+  await preview(32);
+  await assert.rejects(preview(31), /Coupon is not available for this customer/);
+  await assert.rejects(preview(), /Coupon is not available for this customer/);
+  await assert.rejects(save(31), /Coupon is not available for this customer/);
+  await assert.rejects(save(), /Coupon is not available for this customer/);
+  eligibility = { mode: 'segments', customerTypes: [1, 2] };
+  await preview(30);
+  eligibility = { mode: 'segments', customerTypes: [2] };
+  await assert.rejects(preview(30), /Coupon is not available for this customer/);
+  customerType = 2;
+  Object.assign(database.productVariants, { findMany: async () => [] });
+  await preview(30);
+  customerType = 1;
+  await assert.rejects(save(30), /Coupon is not available for this customer/);
+  eligibility = null;
   active = false;
   await assert.rejects(save(), /Coupon is not applicable/);
   assert.equal(masters.length, 0);

@@ -13,7 +13,7 @@ import {
   kotBillBusterOffers,
   type BillBusterSelection,
 } from "./bill-buster.ts";
-import { findKotCoupon, listKotCoupons, priceKotCoupon } from "./coupon.ts";
+import { assertCouponEligibility, findKotCoupon, listKotCoupons, priceKotCoupon } from "./coupon.ts";
 import { priceKotAutomaticOffers, type OfferLine } from "./offers/automatic-offers.ts";
 import {
   decrementVariantStock,
@@ -213,6 +213,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     return {
       percentage: Math.min(100, Math.max(0, Number(customer.discount) || 0)),
       vip: customer.customer_type === 2,
+      id: customerId,
+      type: customer.customer_type,
     };
   }
 
@@ -308,6 +310,15 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     const customer = customerId
       ? await this.activeCustomer(this.p, a.client.id, customerId)
       : null;
+    return this.priceCustomerCart(a, rows, settings, customer);
+  }
+
+  private async priceCustomerCart(
+    a: Account,
+    rows: KotTempTran[],
+    settings: Parameters<typeof priceKotAutomaticOffers>[3],
+    customer: Awaited<ReturnType<PrismaKotAdvancedStore["activeCustomer"]>> | null,
+  ) {
     const priced = await this.vipRows(
       this.p,
       a.client.id,
@@ -396,6 +407,16 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const customerPricing = customer
           ? await this.activeCustomer(t, a.client.id, customer)
           : null;
+        const legacyCouponIds = [...new Set(rows.flatMap(row => row.coupon_id ? [row.coupon_id] : []))];
+        if (legacyCouponIds.length) {
+          const restrictedCoupons = await t.coupons.findMany({
+            where: { client_id: a.client.id, id: { in: legacyCouponIds } },
+            select: { customer_eligibility: true },
+          });
+          for (const coupon of restrictedCoupons) {
+            assertCouponEligibility(coupon.customer_eligibility, customerPricing);
+          }
+        }
         const settings = await t.billingSettings.findFirst({
           where: { client_id: a.client.id },
         });
@@ -506,6 +527,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               str(x.couponCode),
               rows,
               settings?.exclusive_gst_billing === 1,
+              customerPricing,
             )
           : null;
         const gift = complimentary?.addedItem;
@@ -1154,14 +1176,17 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           const settings = await this.p.billingSettings.findFirst({
             where: { client_id: c },
           });
-          const rows = await this.priceCart(
-            a,
-            (await this.temp(a)).filter(
-              (row) => (row.table_session_id ?? null) === session,
-            ),
-            settings,
-            opt(x.customerId),
+          const cart = (await this.temp(a)).filter(
+            (row) => (row.table_session_id ?? null) === session,
           );
+          const table = session && cart.length ? await this.p.tableSessions.findFirst({
+            where: { id: session, client_id: c, session_status: 1, checkout_time: null },
+            select: { customer_id: true },
+          }) : null;
+          if (session && cart.length && !table) throw new Error("Table session not found.");
+          const customerId = session ? table?.customer_id : opt(x.customerId);
+          const customer = customerId ? await this.activeCustomer(this.p, c, customerId) : null;
+          const rows = await this.priceCustomerCart(a, cart, settings, customer);
           if (x.list === true)
             return listKotCoupons(
               this.p,
@@ -1169,6 +1194,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               rows.some((row) => row.coupon_id) ? [] : rows,
               str(x.searchStr),
               num(x.page, 1),
+              customer,
             );
           if (rows.some((row) => row.coupon_id))
             throw new Error("Coupon is already applied to this bill.");
@@ -1178,6 +1204,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             str(x.couponCode),
             rows,
             settings?.exclusive_gst_billing === 1,
+            customer,
           );
           return {
             id: coupon.id,
@@ -1195,6 +1222,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           c,
           str(x.couponCode),
           num(x.totalAmount),
+          async () => {
+            const id = opt(x.customerId);
+            return id ? this.activeCustomer(this.p, c, id) : null;
+          },
         );
         return {
           id: coupon.id,
@@ -1231,9 +1262,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             if (!rows.length) throw new Error("No KOT bill items found.");
             const couponId = opt(x.couponId);
             const today = businessCalendarDay();
-            if (
-              couponId &&
-              !(await t.coupons.findFirst({
+            if (couponId) {
+              const coupon = await t.coupons.findFirst({
                 where: {
                   id: couponId,
                   client_id: c,
@@ -1241,9 +1271,14 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                   from_date: { lte: today },
                   to_date: { gte: today },
                 },
-              }))
-            ) {
-              throw new Error("Invalid coupon.");
+              });
+              if (!coupon) throw new Error("Invalid coupon.");
+              if (coupon.customer_eligibility != null) {
+                const tableRow = rows.find(row => row.table_session_id != null);
+                const customerId = tableRow ? tableRow.customer_id : opt(x.customerId);
+                const customer = customerId ? await this.activeCustomer(t, c, customerId) : null;
+                assertCouponEligibility(coupon.customer_eligibility, customer);
+              }
             }
             if (!couponId && rows.some((row) => row.coupon_id))
               throw new Error(
