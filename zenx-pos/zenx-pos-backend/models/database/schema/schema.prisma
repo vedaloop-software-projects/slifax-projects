@@ -2560,6 +2560,7 @@ model Grns {
   status String @default("draft") @db.VarChar(20)
   status_reason String?  @db.VarChar(255)
   credit_note_expected Int @default(0) @db.TinyInt
+  update_product_master_prices Int @default(0) @db.TinyInt
   excess_reason String?  @db.VarChar(255)
   tax_type String @default("intra") @db.VarChar(10)
   total_qty Decimal @default(0) @db.Decimal(15, 3)
