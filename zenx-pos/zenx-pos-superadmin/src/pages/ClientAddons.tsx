@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { api, type ClientAiSettings, type ClientPurchaseSettings, type PurchaseAreaAccess } from '../api'
 import { Empty, FieldLabel, Modal } from '../ui'
 
+const runsText = (runs: number) => `${runs} run${runs === 1 ? '' : 's'}`
+
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : 'Something went wrong.'
 const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' })
 const check = { minHeight: 0, width: 15, height: 15 }
@@ -24,7 +26,7 @@ export function ClientAiModal({ clientId, businessName, onClose }: { clientId: s
         <div className="metric"><span>Status</span><b>{data.enabled ? 'On' : 'Off'}</b><small>{data.enabled ? 'AI buttons show in the app' : 'AI is hidden in the app'}</small></div>
         <div className="metric"><span>Credits per day</span><b>{data.effectiveDailyCredits}</b><small>{!data.enabled ? `Saved: ${data.dailyCredits ?? `default ${data.defaultDailyCredits}`}` : data.dailyCredits === null ? 'Platform default' : 'Client credits'}</small></div>
         <div className="metric"><span>Used today · {dayText(data.today.day)}</span><b>{data.today.used}</b><small>{data.today.left} left</small></div>
-        <div className="metric"><span>Last 7 days</span><b>{data.recent.reduce((sum, row) => sum + row.credits, 0)}</b><small>{data.recent.reduce((sum, row) => sum + row.runs, 0)} runs</small></div>
+        <div className="metric"><span>Last 7 days</span><b>{data.recent.reduce((sum, row) => sum + row.credits, 0)}</b><small>{runsText(data.recent.reduce((sum, row) => sum + row.runs, 0))}</small></div>
       </div>
       <form className="form-section" onSubmit={save}><h3>Plan</h3><p className="section-help">Credits renew every day at midnight in the store's time zone. Each AI feature uses its own number of credits; running the same thing again the same day is free. Leave credits blank to follow Platform Settings.</p><div className="form-grid thirds">
         <label className="checkbox-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}/> ZenxPOS AI enabled</label>
