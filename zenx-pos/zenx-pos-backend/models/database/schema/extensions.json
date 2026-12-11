@@ -820,6 +820,20 @@
       ],
       "indexes": [{ "type": "index", "fields": ["client_id", "status"], "name": "plan_requests_client" }, { "type": "index", "fields": ["status", "created_at"], "name": "plan_requests_queue" }]
     },
+    "client_purchase_access": {
+      "columns": [
+        { "name": "id", "type": "BigInt", "native": "UnsignedBigInt", "attributes": ["@id", "@default(autoincrement())"] },
+        { "name": "client_id", "type": "BigInt", "native": "UnsignedBigInt" },
+        { "name": "area", "type": "String", "native": "VarChar(30)" },
+        { "name": "is_view", "type": "Int", "native": "TinyInt", "attributes": ["@default(0)"] },
+        { "name": "is_add", "type": "Int", "native": "TinyInt", "attributes": ["@default(0)"] },
+        { "name": "is_edit", "type": "Int", "native": "TinyInt", "attributes": ["@default(0)"] },
+        { "name": "updated_by", "type": "BigInt", "native": "UnsignedBigInt", "nullable": true },
+        { "name": "created_at", "type": "DateTime", "native": "Timestamp(0)", "nullable": true },
+        { "name": "updated_at", "type": "DateTime", "native": "Timestamp(0)", "nullable": true }
+      ],
+      "indexes": [{ "type": "unique", "fields": ["client_id", "area"], "name": "client_purchase_access_area" }]
+    },
     "ai_usage": {
       "columns": [
         { "name": "id", "type": "BigInt", "native": "UnsignedBigInt", "attributes": ["@id", "@default(autoincrement())"] },
@@ -1008,7 +1022,7 @@
   "transfer_in_tran": [{"name": "sale_price", "type": "Decimal", "native": "Decimal(15, 3)", "nullable": true}],
   "transfer_out_tran": [{"name": "sale_price", "type": "Decimal", "native": "Decimal(15, 3)", "nullable": true}],
   "stock_adjustments_tran": [{"name": "sale_price", "type": "Decimal", "native": "Decimal(15, 3)", "nullable": true}],
-  "users": [{"name": "max_login_devices", "type": "Int", "native": "Int", "nullable": true}, {"name": "max_users", "type": "Int", "native": "Int", "nullable": true}, {"name": "time_zone", "type": "String", "native": "VarChar(64)", "nullable": true}, {"name": "whatsapp_enabled", "type": "Int", "native": "TinyInt", "attributes": ["@default(1)"]}, {"name": "whatsapp_monthly_quota", "type": "Int", "native": "UnsignedInt", "nullable": true}, {"name": "whatsapp_price_paise", "type": "Int", "native": "UnsignedInt", "nullable": true}, {"name": "whatsapp_wallet_paise", "type": "BigInt", "native": "UnsignedBigInt", "attributes": ["@default(0)"]}, {"name": "ai_daily_credits", "type": "Int", "native": "UnsignedInt", "nullable": true}, {"name": "plan_id", "type": "BigInt", "native": "UnsignedBigInt", "nullable": true}, {"name": "plan_trial_ends_at", "type": "DateTime", "native": "DateTime(0)", "nullable": true}],
+  "users": [{"name": "max_login_devices", "type": "Int", "native": "Int", "nullable": true}, {"name": "max_users", "type": "Int", "native": "Int", "nullable": true}, {"name": "time_zone", "type": "String", "native": "VarChar(64)", "nullable": true}, {"name": "whatsapp_enabled", "type": "Int", "native": "TinyInt", "attributes": ["@default(1)"]}, {"name": "whatsapp_monthly_quota", "type": "Int", "native": "UnsignedInt", "nullable": true}, {"name": "whatsapp_price_paise", "type": "Int", "native": "UnsignedInt", "nullable": true}, {"name": "whatsapp_wallet_paise", "type": "BigInt", "native": "UnsignedBigInt", "attributes": ["@default(0)"]}, {"name": "ai_daily_credits", "type": "Int", "native": "UnsignedInt", "nullable": true}, {"name": "ai_enabled", "type": "Int", "native": "TinyInt", "attributes": ["@default(1)"]}, {"name": "plan_id", "type": "BigInt", "native": "UnsignedBigInt", "nullable": true}, {"name": "plan_trial_ends_at", "type": "DateTime", "native": "DateTime(0)", "nullable": true}],
   "categories": [{"name": "printer_name", "type": "String", "native": "VarChar(255)", "nullable": true}, {"name": "connection_type", "type": "String", "native": "VarChar(50)", "nullable": true}, {"name": "printer_address", "type": "String", "native": "VarChar(255)", "nullable": true}],
   "table_types": [{"name": "seats", "type": "Int", "nullable": true}, {"name": "air_conditioning", "type": "Boolean", "attributes": ["@default(false)"]}, {"name": "description", "type": "String", "native": "Text", "nullable": true}],
   "products": [{"name": "add_ons", "type": "Json", "nullable": true}, {"name": "dietary_type", "type": "String", "native": "VarChar(20)", "attributes": ["@default(\"not_applicable\")"]}],

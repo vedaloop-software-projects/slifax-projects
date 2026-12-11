@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client'
+import type { Prisma, PrismaClient } from '@prisma/client'
 
 // ZenxPOS AI credits: each store gets users.ai_daily_credits (blank: the platform default) per business day
 // in its time zone, and every run takes its feature's cost from that day's credits. The
@@ -6,6 +6,21 @@ import type { PrismaClient } from '@prisma/client'
 
 // Used until super admin sets platform_settings ai_daily_credits.
 export const DEFAULT_AI_DAILY_CREDITS = 50
+
+// The platform default credits per day (super admin → Platform Settings).
+export async function defaultAiDailyCredits(db: PrismaClient | Prisma.TransactionClient) {
+  const setting = await db.platformSettings.findUnique({ where: { setting_key: 'ai_daily_credits' }, select: { setting_value: true } })
+  const value = Number(setting?.setting_value)
+  return setting && Number.isInteger(value) && value >= 0 ? value : DEFAULT_AI_DAILY_CREDITS
+}
+
+// The store's credits per day: 0 when super admin switched AI off for it, its own number, or
+// the platform default when that is blank.
+export async function aiDailyCredits(db: PrismaClient | Prisma.TransactionClient, clientId: bigint) {
+  const row = await db.users.findUnique({ where: { id: clientId }, select: { ai_daily_credits: true, ai_enabled: true } })
+  if (!row || row.ai_enabled !== 1) return 0
+  return row.ai_daily_credits ?? await defaultAiDailyCredits(db)
+}
 
 export const AI_FEATURES = {
   productFill: { label: 'Product creation', credits: 1 },

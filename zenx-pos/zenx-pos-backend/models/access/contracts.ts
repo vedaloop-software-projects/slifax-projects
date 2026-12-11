@@ -6,7 +6,8 @@ export type FeatureAccess = PermissionValue & {
   featureName: string
   // 'purchase': the Purchase entry, offered to every store and unlocked by its plan.
   module?: 'purchase'
-  subFeatures: (PermissionValue & { subFeatureId: bigint; subFeatureName: string })[]
+  // limit: for Purchase, what super admin allows the store on this screen (1 = may be given).
+  subFeatures: (PermissionValue & { subFeatureId: bigint; subFeatureName: string; limit?: { view: number; add: number; edit: number } })[]
 }
 export type BillingAccess = { allowDiscount: number; allowPriceOverride: number; allowRefund: number }
 export type AccessData = { billingAccess: BillingAccess; features: FeatureAccess[] }
