@@ -207,7 +207,7 @@ const apiRouters = database ? (() => {
     : new PrismaResetStore(database.prisma)
   const reset = new ResetService(resetStore, delivery, resetConfig)
   const master = new MasterService(new PrismaMasterStore(database.prisma), store, Number(process.env.MASTER_PAGE_SIZE ?? 25), cache, Number(process.env.MASTER_CACHE_TTL_SECONDS ?? 300))
-  const access = new AccessService(new PrismaAccessStore(database.prisma), store)
+  const access = new AccessService(new PrismaAccessStore(database.prisma), store, plans ?? undefined)
   const expense = new ExpenseService(new PrismaExpenseStore(database.prisma), store, new CsvExpenseExportStorage(publicDirectory, authConfig.publicBaseUrl), Number(process.env.EXPENSE_PAGE_SIZE ?? 25), Number(process.env.EXPENSE_EXPORT_LIMIT ?? 10_000))
   const users = new UserService(new PrismaUserStore(database.prisma), store, Number(process.env.USER_PAGE_SIZE ?? 25))
   const workforce = new WorkforceService(new PrismaWorkforceStore(database.prisma), store, Number(process.env.WORKFORCE_PAGE_SIZE ?? 25))
@@ -284,7 +284,7 @@ const apiRouters = database ? (() => {
   createPlanRouter(auth, plans!),
 
   // Purchase Management - sasi-dev
-  createPurchaseRouter(auth, purchase, plans),
+  createPurchaseRouter(auth, purchase, plans, account => store.listPurchaseAccess(account.client.id, account.user.roleId)),
 
   // ZenxPOS AI - sasi-dev
   createAiRouter(auth, ai)

@@ -6,6 +6,9 @@ import { ApiError, type AuthService } from '../auth/service.ts'
 import type { PurchaseService } from './service.ts'
 import { requirePlanModule } from '../plans/router.ts'
 import type { PlanService } from '../plans/service.ts'
+import type { Account } from '../../models/auth/contracts.ts'
+import type { PurchaseAccess } from '../../models/access/purchase.ts'
+import { purchaseRule, requirePurchaseAccess } from './access.ts'
 
 const wrap = (handler: RequestHandler): RequestHandler => (request, response, next) => { Promise.resolve(handler(request, response, next)).catch(next) }
 const account = (response: Response) => (response.locals as AuthenticatedLocals).account
@@ -21,22 +24,28 @@ const spreadsheet = multer({ storage: multer.memoryStorage(), limits: { fileSize
 
 // Store app: /api/purchase/...
 // With plans, a store whose plan does not include the purchase module gets 403 on every route.
-export function createPurchaseRouter(auth: AuthService, service: PurchaseService, plans?: PlanService) {
-  const router = Router(), guard: RequestHandler[] = [authenticate(auth) as RequestHandler, ...(plans ? [requirePlanModule(plans, 'purchase')] : [])]
-  const get = (path: string, message: string, run: (request: Request, response: Response) => Promise<unknown>) => router.get(path, guard, wrap(async (request, response) => ok(response, message, await run(request, response))))
-  const post = (path: string, message: string, run: (request: Request, response: Response) => Promise<unknown>, status = 200) => router.post(path, guard, wrap(async (request, response) => ok(response, message, await run(request, response), status)))
+// With access, users other than the primary admin get only the purchase screens their role
+// allows in Access Levels (403 PURCHASE_ACCESS_DENIED otherwise); see ./access.ts.
+export function createPurchaseRouter(auth: AuthService, service: PurchaseService, plans?: PlanService, access?: (account: Account) => Promise<PurchaseAccess>) {
+  const router = Router(), base: RequestHandler[] = [authenticate(auth) as RequestHandler, ...(plans ? [requirePlanModule(plans, 'purchase')] : [])]
+  const guard = (method: 'GET' | 'POST', path: string): RequestHandler[] => {
+    const rule = purchaseRule(method, path)
+    return access ? [...base, requirePurchaseAccess(access, rule)] : base
+  }
+  const get = (path: string, message: string, run: (request: Request, response: Response) => Promise<unknown>) => router.get(path, guard('GET', path), wrap(async (request, response) => ok(response, message, await run(request, response))))
+  const post = (path: string, message: string, run: (request: Request, response: Response) => Promise<unknown>, status = 200) => router.post(path, guard('POST', path), wrap(async (request, response) => ok(response, message, await run(request, response), status)))
 
   get('/purchase/dashboard', 'Purchase dashboard fetched.', (_q, r) => service.dashboard(account(r)))
   get('/purchase/states', 'States fetched.', () => service.states())
 
   get('/purchase/suppliers', 'Suppliers fetched.', (q, r) => service.listSuppliers(account(r), q.query))
   get('/purchase/suppliers/options', 'Suppliers fetched.', (_q, r) => service.supplierOptions(account(r)))
-  router.get('/purchase/suppliers/import/template', guard, wrap(async (_request, response) => {
+  router.get('/purchase/suppliers/import/template', guard('GET', '/purchase/suppliers/import/template'), wrap(async (_request, response) => {
     const file = await service.supplierTemplate()
     response.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="supplier_import_template.xlsx"', 'Cache-Control': 'no-store' })
     response.send(file)
   }))
-  router.post('/purchase/suppliers/import/preview', guard, spreadsheet, wrap(async (request, response) => ok(response, 'File checked.', await service.previewSupplierImport(account(response), request.file?.buffer))))
+  router.post('/purchase/suppliers/import/preview', guard('POST', '/purchase/suppliers/import/preview'), spreadsheet, wrap(async (request, response) => ok(response, 'File checked.', await service.previewSupplierImport(account(response), request.file?.buffer))))
   post('/purchase/suppliers/import', 'Suppliers imported.', (q, r) => service.importSuppliers(account(r), q.body), 201)
   get('/purchase/suppliers/insights', 'Supplier details fetched.', (q, r) => service.supplierInsights(account(r), q.query))
   get('/purchase/suppliers/:id', 'Supplier fetched.', (q, r) => service.getSupplier(account(r), idOf(q)))
