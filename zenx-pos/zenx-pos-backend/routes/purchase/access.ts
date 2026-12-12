@@ -42,9 +42,9 @@ export function purchaseRule(method: 'GET' | 'POST', path: string): PurchaseRule
   throw new Error(`No purchase access rule for ${method} ${path}.`)
 }
 
-// The store's primary admin uses every purchase screen; other users need their role's access.
-export function purchaseAllowed(account: Account, access: PurchaseAccess, rule: PurchaseRule) {
-  if (account.user.isAdmin === 1) return true
+// access: what the user may use (models/access/purchase.ts loadPurchaseAccess): the role's
+// access, or everything for the store's primary admin, within what super admin allows the store.
+export function purchaseAllowed(access: PurchaseAccess, rule: PurchaseRule) {
   const areas = rule.areas === 'any' ? Object.keys(access) as PurchaseArea[] : rule.areas
   return areas.some(area => {
     const grant = access[area]
@@ -58,10 +58,10 @@ const verbs: Record<PurchaseAction, string> = { view: 'open', add: 'create in', 
 // Runs after authenticate and the plan check.
 export const requirePurchaseAccess = (load: (account: Account) => Promise<PurchaseAccess>, rule: PurchaseRule): RequestHandler => (_request, response, next) => {
   const account = (response.locals as AuthenticatedLocals).account
-  if (account.user.isAdmin === 1) { next(); return }
   load(account).then((access) => {
-    if (purchaseAllowed(account, access, rule)) { next(); return }
+    if (purchaseAllowed(access, rule)) { next(); return }
     const name = rule.areas === 'any' ? 'Purchase' : purchaseAreaName(rule.areas[0]!)
-    next(new ApiError(403, `You do not have access to ${verbs[rule.action]} ${name}. Ask your store admin to allow it in Access Levels.`, { code: 'PURCHASE_ACCESS_DENIED', area: rule.areas === 'any' ? null : rule.areas[0], action: rule.action }))
+    const ask = account.user.isAdmin === 1 ? 'Contact ZenxPOS support to add it to your store.' : 'Ask your store admin to allow it in Access Levels.'
+    next(new ApiError(403, `You do not have access to ${verbs[rule.action]} ${name}. ${ask}`, { code: 'PURCHASE_ACCESS_DENIED', area: rule.areas === 'any' ? null : rule.areas[0], action: rule.action }))
   }, next)
 }

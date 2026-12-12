@@ -53,7 +53,9 @@ export interface AuthStore {
   findAccountByIdentity(userId: bigint, clientId: bigint): Promise<Account | null>
   listPermissions(clientId: bigint, roleId: number): Promise<PermissionRow[]>
   // The purchase screens the role may use (Access Levels → Purchase); see models/access/purchase.ts.
-  listPurchaseAccess?(clientId: bigint, roleId: number): Promise<PurchaseAccess>
+  listPurchaseAccess?(clientId: bigint, roleId: number, isAdmin?: boolean): Promise<PurchaseAccess>
+  // Whether ZenxPOS AI is on for the store (super admin) with credits to use each day.
+  aiEnabled?(clientId: bigint): Promise<boolean>
   getProfile(clientId: bigint): Promise<Profile | null>
   recordAudit(account: Account, type: string, description: string): Promise<void>
   changePassword(account: Account, expectedHash: string, passwordHash: string): Promise<Date>

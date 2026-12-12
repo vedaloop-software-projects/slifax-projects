@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Account } from '../../models/auth/contracts.ts'
-import type { CampaignContent, Recipient, Template, WhatsAppStore } from '../../models/whatsapp/contracts.ts'
+import { BILL_TEMPLATE_CATEGORY, type CampaignContent, type Recipient, type Template, type WhatsAppStore } from '../../models/whatsapp/contracts.ts'
+import { businessDate } from '../../models/billing/day-close.ts'
 import { MAX_RECIPIENTS, monthRange, PAYMENT_HOLD_MINUTES, quote } from '../../models/whatsapp/plan.ts'
 import { toInternational, verifyVedaloopSignature, type OutgoingMessage, type WhatsAppProvider } from '../../models/whatsapp/provider.ts'
 import { displayName, inputVariables, placeholders, render, validateValues, variableLabel } from '../../models/whatsapp/templates.ts'
@@ -25,6 +26,13 @@ const sendSchema = recipientsSchema.extend({
   values: z.record(z.string(), z.unknown()).default({}),
   paymentMode: z.enum(['wallet', 'online']).default('wallet'),
   expectedAmountPaise: z.coerce.number().int().min(0),
+})
+// Bill from Billing: the number and business date (DD-MM-YYYY) the app prints; mobile when the
+// bill has no customer number (or the cashier types another).
+const billSchema = z.object({
+  billNumber: z.coerce.number().int().positive().safe(),
+  billDate: z.string().trim().regex(/^\d{2}-\d{2}-\d{4}$/),
+  mobile: z.union([z.string(), z.number()]).transform(String).optional(),
 })
 const topupSchema = z.object({ amount: z.coerce.number().int(`Enter a whole rupee amount.`).min(TOPUP_MIN, `Top up at least ₹${TOPUP_MIN}.`).max(TOPUP_MAX, `Top up at most ₹${TOPUP_MAX}.`) })
 const verifySchema = z.object({ orderId: z.string().regex(ORDER_ID) })
@@ -93,7 +101,48 @@ export class WhatsAppService {
       quota: settings.monthlyQuota, freeUsed, freeRemaining: Math.max(0, settings.monthlyQuota - freeUsed),
       pricePaise, price: money(pricePaise), walletPaise: settings.walletPaise, wallet: money(settings.walletPaise),
       storeName: settings.businessName, topup: { min: TOPUP_MIN, max: TOPUP_MAX }, maxRecipients: MAX_RECIPIENTS,
+      // Billing shows "Send on WhatsApp" when this is on.
+      billMessages: settings.enabled && this.provider.available && Boolean(await this.billTemplate()),
     }
+  }
+
+  private async billTemplate() {
+    return (await this.store.templates(true)).find(template => template.category === BILL_TEMPLATE_CATEGORY) ?? null
+  }
+
+  // Sends a saved bill to the customer: one message that uses the store's free messages first,
+  // then the WhatsApp wallet. Any billing user may send it (it is part of the sale).
+  async sendBill(account: Account, body: unknown) {
+    const parsed = billSchema.safeParse(body)
+    if (!parsed.success) throw new ApiError(422, 'Invalid bill.')
+    const settings = await this.enabledSettings(account)
+    if (!this.provider.available) throw new ApiError(503, 'WhatsApp sending is not set up yet. Contact ZenxPOS support.')
+    const template = await this.billTemplate()
+    if (!template) throw new ApiError(503, 'Bill messages are not set up yet. Contact ZenxPOS support.')
+    const bill = await this.store.bill(account.client.id, parsed.data.billNumber, businessDate(parsed.data.billDate))
+    if (!bill) throw new ApiError(404, 'Bill not found.')
+    if (bill.mode !== 1 && bill.mode !== 2) throw new ApiError(422, 'Only sale bills can be sent on WhatsApp.')
+    const mobile = normalizeMobile(parsed.data.mobile ?? bill.customerMobile ?? '')
+    if (!mobile) throw new ApiError(422, "Enter the customer's 10-digit mobile number.")
+    const checked = validateValues(template.body, { bill_no: String(bill.billNo), bill_date: parsed.data.billDate, amount: bill.amount.toFixed(2) })
+    if ('error' in checked) throw new ApiError(503, 'The bill message template is not set up correctly. Contact ZenxPOS support.')
+    const values = { ...checked.values, store_name: settings.businessName }, name = displayName(bill.customerName)
+    const content: CampaignContent = { providerTemplate: template.providerTemplate, language: template.language, keys: placeholders(template.body), values }
+    const { settings: usage, freeUsed, pricePaise } = await this.usage(account)
+    const expected = quote(1, usage.monthlyQuota, freeUsed, pricePaise)
+    const { plan, campaignId } = await this.store.createCampaign({
+      clientId: account.client.id, userId: account.user.id, templateId: template.id, templateName: `${template.name} #${bill.billNo}`, content,
+      recipients: [{ customerId: bill.customerId, name, mobile, body: render(template.body, { ...values, customer_name: name }) }],
+      month: monthRange(this.now()), holdSince: this.holdSince(), defaultPricePaise: await this.store.defaultPricePaise(), defaultMonthlyQuota: await this.store.defaultMonthlyQuota(),
+      mode: 'wallet', expectedAmountPaise: expected.amountPaise, orderId: null,
+    })
+    if (!plan.ok) {
+      throw new ApiError(409, plan.reason === 'quote_changed'
+        ? 'Your free messages or the rate just changed. Send again.'
+        : `This month's free WhatsApp messages are used up and the wallet has ₹${money(settings.walletPaise).toFixed(2)}. A store admin can top up the wallet in WhatsApp.`)
+    }
+    this.onQueued()
+    return { campaignId: Number(campaignId), mobile, free: plan.quote.free === 1, amount: money(plan.quote.amountPaise), freeRemaining: Math.max(0, plan.quote.freeRemaining - plan.quote.free) }
   }
 
   private templateView(template: Template) {
@@ -102,7 +151,7 @@ export class WhatsAppService {
 
   async templates(account: Account) {
     await this.settings(account)
-    return { templates: (await this.store.templates(true)).map(template => this.templateView(template)) }
+    return { templates: (await this.store.templates(true)).filter(template => template.category !== BILL_TEMPLATE_CATEGORY).map(template => this.templateView(template)) }
   }
 
   // Customers first (their names fill {{customer_name}}), then typed numbers; one message per number.
@@ -147,7 +196,7 @@ export class WhatsAppService {
     const settings = await this.enabledSettings(account)
     if (!this.provider.available) throw new ApiError(503, 'WhatsApp sending is not set up yet. Contact ZenxPOS support.')
     const template = await this.store.template(BigInt(parsed.data.templateId))
-    if (!template || template.status !== 1) throw new ApiError(404, 'This template is no longer available. Pick another one.')
+    if (!template || template.status !== 1 || template.category === BILL_TEMPLATE_CATEGORY) throw new ApiError(404, 'This template is no longer available. Pick another one.')
     const checked = validateValues(template.body, parsed.data.values)
     if ('error' in checked) throw new ApiError(422, checked.error)
     const { list, skipped } = await this.recipients(account, parsed.data.customerIds, parsed.data.mobiles)
@@ -330,7 +379,7 @@ const walletAdjustmentSchema = z.object({
 
 const templateSchema = z.object({
   name: z.string().trim().min(2, 'Give the template a name.').max(100),
-  category: z.enum(['marketing', 'utility']).default('marketing'),
+  category: z.enum(['marketing', 'utility', BILL_TEMPLATE_CATEGORY]).default('marketing'),
   body: z.string().trim().min(5, 'Write the message text.').max(1024, 'WhatsApp messages can be at most 1024 characters.'),
   providerTemplate: z.string().trim().regex(/^[a-z0-9_]{1,255}$/, 'Provider template name uses lowercase letters, numbers and underscores, exactly as approved.'),
   language: z.string().trim().regex(/^[a-z]{2,3}(_[A-Z]{2})?$/, 'Language code such as en or en_US.').default('en'),
