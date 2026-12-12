@@ -28,6 +28,7 @@ export function createWhatsAppRouter(auth: AuthService, service: WhatsAppService
     const data = await service.send(account(response), request.body)
     ok(response, data.status === 'queued' ? 'Messages are being sent.' : 'Complete the payment to send the messages.', data, 201)
   }))
+  router.post('/whatsapp/bill', guard, wrap(async (request, response) => { ok(response, 'Bill sent to WhatsApp.', await service.sendBill(account(response), request.body), 201) }))
   router.post('/whatsapp/wallet/topup', guard, wrap(async (request, response) => { ok(response, 'Cashfree checkout created.', await service.topup(account(response), request.body), 201) }))
   router.post('/whatsapp/payments/verify', guard, wrap(async (request, response) => { ok(response, 'Payment status verified.', await service.verifyPayment(account(response), request.body)) }))
   router.get('/whatsapp/campaigns', guard, wrap(async (request, response) => { ok(response, 'Campaigns fetched.', await service.campaigns(account(response), request.query.page)) }))

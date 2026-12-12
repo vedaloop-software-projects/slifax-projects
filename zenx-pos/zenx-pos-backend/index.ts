@@ -152,6 +152,8 @@ import { PrismaAiCreditStore } from './models/ai/credits.ts'
 import { PrismaAiDataStore } from './models/ai/data-store.ts'
 import { AiService } from './routes/ai/service.ts'
 import { createAiRouter } from './routes/ai/router.ts'
+import { ClientAiAdminService, createClientAiAdminRouter } from './routes/ai/admin.ts'
+import { ClientPurchaseAdminService, createClientPurchaseAdminRouter } from './routes/access/client-admin.ts'
 import { Router } from 'express'
 import { adminOriginGuard } from './routes/admin/session.ts'
 import { SubscriptionService } from './routes/subscription/service.ts'
@@ -284,7 +286,7 @@ const apiRouters = database ? (() => {
   createPlanRouter(auth, plans!),
 
   // Purchase Management - sasi-dev
-  createPurchaseRouter(auth, purchase, plans, account => store.listPurchaseAccess(account.client.id, account.user.roleId)),
+  createPurchaseRouter(auth, purchase, plans, account => store.listPurchaseAccess(account.client.id, account.user.roleId, account.user.isAdmin === 1)),
 
   // ZenxPOS AI - sasi-dev
   createAiRouter(auth, ai)
@@ -299,7 +301,7 @@ const webRouters = database ? (() => {
   // Admin writes must come from the admin's own origin (CSRF); see routes/admin/session.ts.
   const adminGuard = Router()
   adminGuard.use(adminOriginGuard(adminPath, (process.env.ADMIN_ALLOWED_ORIGINS ?? '').split(','), process.env.NODE_ENV === 'production'))
-  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlanAdminRouter(adminService, plans!, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
+  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createClientAiAdminRouter(adminService, new ClientAiAdminService(database.prisma), adminSecret, adminPath), createClientPurchaseAdminRouter(adminService, new ClientPurchaseAdminService(database.prisma), adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlanAdminRouter(adminService, plans!, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
 })() : undefined
 const readiness = database ? { async check() { await database.check(); await redis?.check() } } : undefined
 const server = createServer(createApp(readiness, apiRouters, publicDirectory, webRouters, support))

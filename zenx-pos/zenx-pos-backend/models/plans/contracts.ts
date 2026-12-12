@@ -28,6 +28,20 @@ export interface PlanStore {
   clientPlanId(clientId: bigint): Promise<bigint | null>
 }
 
+// A plan is bought for 12 months at its offer price, plus the store's subscription GST.
+export const PLAN_TERM_MONTHS = 12
+const paise = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
+export type PlanPrice = { monthly: number; months: number; subtotal: number; gstPercent: number; gst: number; total: number }
+export function planPrice(offerPrice: number, gstPercent: number): PlanPrice {
+  const subtotal = paise(offerPrice * PLAN_TERM_MONTHS), gst = paise(subtotal * gstPercent / 100)
+  return { monthly: offerPrice, months: PLAN_TERM_MONTHS, subtotal, gstPercent, gst, total: paise(subtotal + gst) }
+}
+// Splits an amount paid (GST included) into the subscription amount and its GST.
+export function splitGst(total: number, gstPercent: number) {
+  const subtotal = paise(total / (1 + gstPercent / 100))
+  return { subtotal, gst: paise(total - subtotal) }
+}
+
 // How plans appear on the website and in the app (platform_settings plan_price_display):
 // show: with prices; contact: without prices, "Contact us for pricing"; hidden: not shown.
 export const PLAN_DISPLAYS = ['show', 'contact', 'hidden'] as const

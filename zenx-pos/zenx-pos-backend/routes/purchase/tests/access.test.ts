@@ -34,15 +34,14 @@ test('every purchase route belongs to a purchase screen with view, add or edit',
   assert.throws(() => purchaseRule('GET', '/purchase/unknown'), /No purchase access rule/)
 })
 
-test('staff use only the purchase screens their role allows; the primary admin uses all', async () => {
+test('users use only the purchase screens they are allowed; the primary admin too is checked', async () => {
   const grnOnly: PurchaseAccess = { grn: { view: 1, add: 1, edit: 0 } }
-  assert.equal(purchaseAllowed(account(), grnOnly, purchaseRule('GET', '/purchase/orders')), true, 'GRN users pick the purchase order')
-  assert.equal(purchaseAllowed(account(), grnOnly, purchaseRule('POST', '/purchase/orders')), false)
-  assert.equal(purchaseAllowed(account(), grnOnly, purchaseRule('POST', '/purchase/grns')), true)
-  assert.equal(purchaseAllowed(account(), grnOnly, purchaseRule('POST', '/purchase/grns/:id/post')), false, 'no edit')
-  assert.equal(purchaseAllowed(account(), grnOnly, purchaseRule('GET', '/purchase/products')), true)
-  assert.equal(purchaseAllowed(account(), {}, purchaseRule('GET', '/purchase/products')), false)
-  assert.equal(purchaseAllowed(account(1), {}, purchaseRule('POST', '/purchase/payments')), true)
+  assert.equal(purchaseAllowed(grnOnly, purchaseRule('GET', '/purchase/orders')), true, 'GRN users pick the purchase order')
+  assert.equal(purchaseAllowed(grnOnly, purchaseRule('POST', '/purchase/orders')), false)
+  assert.equal(purchaseAllowed(grnOnly, purchaseRule('POST', '/purchase/grns')), true)
+  assert.equal(purchaseAllowed(grnOnly, purchaseRule('POST', '/purchase/grns/:id/post')), false, 'no edit')
+  assert.equal(purchaseAllowed(grnOnly, purchaseRule('GET', '/purchase/products')), true)
+  assert.equal(purchaseAllowed({}, purchaseRule('GET', '/purchase/products')), false)
 
   const run = async (who: Account, access: PurchaseAccess, method: 'GET' | 'POST', path: string) => {
     let loaded = 0
@@ -54,7 +53,10 @@ test('staff use only the purchase screens their role allows; the primary admin u
   assert.equal(denied.error?.details?.code, 'PURCHASE_ACCESS_DENIED')
   assert.match(denied.error?.message ?? '', /create in Supplier Payments/)
   assert.deepEqual(await run(account(), grnOnly, 'POST', '/purchase/grns'), { error: undefined, loaded: 1 })
-  assert.deepEqual(await run(account(1), {}, 'POST', '/purchase/payments'), { error: undefined, loaded: 0 }, 'the primary admin is not looked up')
+  const store = await run(account(1), grnOnly, 'POST', '/purchase/payments')
+  assert.equal(store.error?.status, 403, 'the store admin is limited by what super admin allows the store')
+  assert.match(store.error?.message ?? '', /Contact ZenxPOS support/)
+  assert.equal(store.loaded, 1)
 })
 
 // Access Levels with a Purchase entry; feature 30 is Purchase, 31 and 32 its screens.

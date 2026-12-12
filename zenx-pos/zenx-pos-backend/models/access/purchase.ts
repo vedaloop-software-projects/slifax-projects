@@ -1,9 +1,10 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 
 // Purchase in Access Levels. The store's plan decides whether Purchase works at all (see
-// routes/plans); these rows decide which purchase screens each role may use. Purchase is not a
-// super-admin feature choice, so it has no client_features rows and never shows in the sales
-// menu permissions (listPermissions). Rows are created by deploy/sql/20261210_purchase_access.sql.
+// routes/plans). Super admin may limit the purchase screens a store gets (client_purchase_access);
+// within that, Access Levels rows decide which screens each role may use. Purchase has no
+// client_features rows, so it never shows in the sales menu permissions (listPermissions).
+// Rows are created by deploy/sql/20261210_purchase_access.sql.
 export const PURCHASE_FEATURE = 'Purchase'
 
 // One sub-feature per purchase screen, in menu order.
@@ -42,15 +43,47 @@ export async function purchaseFeature(db: Db) {
   return { feature, subFeatures }
 }
 
-// The purchase screens a role may use, with add / edit / view for each.
-export async function loadPurchaseAccess(db: Db, clientId: bigint, roleId: bigint): Promise<PurchaseAccess> {
-  const purchase = await purchaseFeature(db)
+const FULL: PurchaseGrant = { view: 1, add: 1, edit: 1 }
+const bit = (value: number) => (value === 1 ? 1 : 0)
+const opens = (grant: PurchaseGrant | undefined) => Boolean(grant && (grant.view || grant.add || grant.edit))
+
+// What super admin allows the store, for every purchase screen. A store without rows, or a
+// screen without a row, is fully open.
+export async function loadClientPurchaseLimit(db: Db, clientId: bigint): Promise<Record<PurchaseArea, PurchaseGrant>> {
+  const rows = await db.clientPurchaseAccess.findMany({ where: { client_id: clientId } })
+  const saved = new Map(rows.map(row => [row.area, { view: bit(row.is_view), add: bit(row.is_add), edit: bit(row.is_edit) }]))
+  return Object.fromEntries(PURCHASE_AREAS.map(area => [area.key, saved.get(area.key) ?? FULL])) as Record<PurchaseArea, PurchaseGrant>
+}
+
+// Saves the store's limit for all purchase screens. Add or edit includes view.
+export async function saveClientPurchaseLimit(db: Db, clientId: bigint, limit: Record<PurchaseArea, PurchaseGrant>, actor: bigint, now = new Date()) {
+  for (const area of PURCHASE_AREAS) {
+    const grant = limit[area.key], add = bit(grant.add), edit = bit(grant.edit), view = add || edit ? 1 : bit(grant.view)
+    const data = { is_view: view, is_add: add, is_edit: edit, updated_by: actor, updated_at: now }
+    await db.clientPurchaseAccess.upsert({ where: { client_id_area: { client_id: clientId, area: area.key } }, update: data, create: { client_id: clientId, area: area.key, ...data, created_at: now } })
+  }
+}
+
+// The purchase screens a user may use, with add / edit / view for each: the role's access
+// (the store's primary admin: everything) within what super admin allows the store.
+export async function loadPurchaseAccess(db: Db, clientId: bigint, roleId: bigint, isAdmin = false): Promise<PurchaseAccess> {
+  const [purchase, limit] = await Promise.all([purchaseFeature(db), loadClientPurchaseLimit(db, clientId)])
   if (!purchase) return {}
-  const grants = await db.clientRoleFeatures.findMany({ where: { client_id: clientId, role_id: roleId, feature_id: purchase.feature.id, status: 1, trash: 0 } })
+  const role: PurchaseAccess = {}
+  if (isAdmin) for (const area of PURCHASE_AREAS) role[area.key] = FULL
+  else {
+    const grants = await db.clientRoleFeatures.findMany({ where: { client_id: clientId, role_id: roleId, feature_id: purchase.feature.id, status: 1, trash: 0 } })
+    for (const grant of grants) {
+      const area = purchaseAreaOf(purchase.subFeatures.find(sub => sub.id === grant.sub_feature_id)?.sub_feature)
+      if (area) role[area] = { view: bit(grant.is_view), add: bit(grant.is_add), edit: bit(grant.is_edit) }
+    }
+  }
   const access: PurchaseAccess = {}
-  for (const grant of grants) {
-    const area = purchaseAreaOf(purchase.subFeatures.find(sub => sub.id === grant.sub_feature_id)?.sub_feature)
-    if (area && (grant.is_view || grant.is_add || grant.is_edit)) access[area] = { view: grant.is_view, add: grant.is_add, edit: grant.is_edit }
+  for (const area of PURCHASE_AREAS) {
+    const mine = role[area.key], cap = limit[area.key]
+    if (!mine) continue
+    const grant = { view: mine.view & cap.view, add: mine.add & cap.add, edit: mine.edit & cap.edit }
+    if (opens(grant)) access[area.key] = grant
   }
   return access
 }
