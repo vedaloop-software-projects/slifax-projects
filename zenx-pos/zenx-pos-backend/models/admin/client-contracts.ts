@@ -10,14 +10,18 @@ export type ClientInput = {
   discountValue: number; gst: number; startDate: Date; endDate: Date; subscriptionDuration: number; subscriptionAmount: number
   subscriptionDiscountType: number; subscriptionDiscountValue: number; subscriptionGst: number; status: number; maxUsers: number | null; password?: string
   // WhatsApp (left unchanged when undefined).
-  whatsappEnabled?: number; whatsappMonthlyQuota?: number; whatsappPricePaise?: number | null
+  whatsappEnabled?: number; whatsappMonthlyQuota?: number | null; whatsappPricePaise?: number | null
+  // null: the platform default (platform_settings ai_daily_credits).
+  aiDailyCredits?: number | null
+  // Subscription plan (users.plan_id); undefined leaves it unchanged, null clears it.
+  planId?: bigint | null
 }
 export type ClientListFilter = { search?: string; businessTypeId?: number; status?: number; subscriptionDuration?: number; page: number; take: number }
 export type ClientListSummary = { total: number; active: number; expiring: number; expired: number }
 export type PaymentInput = { clientId: bigint; amount: number; mode: number; reference: string | null; date: Date; type: number; extendContract: boolean }
 
 export interface ClientAdminStore {
-  prerequisites(): Promise<{ businessTypes: unknown[]; states: unknown[]; features: unknown[] }>
+  prerequisites(): Promise<{ businessTypes: unknown[]; states: unknown[]; features: unknown[]; plans?: unknown[] }>
   list(filters: ClientListFilter): Promise<{ rows: Array<Record<string, unknown>>; total: number; summary?: ClientListSummary }>
   find(id: bigint): Promise<Record<string, unknown> | null>
   identityAvailable(email: string, mobile: string, excludeId?: bigint): Promise<boolean>

@@ -88,6 +88,15 @@ export class ReportService {
     return { from, to }
   }
   private pagination(total: number, currentPage: number) { return { currentPage, lastPage: Math.max(1, Math.ceil(total / this.perPage)), perPage: this.perPage, totalRecords: total } }
+  // Detail rows carry the variant id; add its name (pack size) so reports can show it.
+  private async withVariantNames<T>(account: Account, rows: T[]): Promise<T[]> {
+    if (!this.store.variantNames) return rows
+    const ids = [...new Set(rows.flatMap(row => { const id = (row as { variantId?: unknown }).variantId; return id === null || id === undefined || id === '' ? [] : [BigInt(id as number)] }))]
+    if (!ids.length) return rows
+    const names = await this.store.variantNames(account.client.id, ids)
+    return rows.map(row => { const id = (row as { variantId?: unknown }).variantId; return id === null || id === undefined ? row : { ...row, variantName: names.get(String(id)) ?? '' } })
+  }
+
   private pageRows<T>(rows: T[], request: { page: number; exportAll?: boolean }) {
     return request.exportAll ? rows : rows.slice((request.page - 1) * this.perPage, request.page * this.perPage)
   }
@@ -99,8 +108,8 @@ export class ReportService {
     return { variants: await this.store.reportVariants(account.client.id, parsed.data.itemCode) }
   }
 
-  async dashboard(account: Account) {
-    return this.store.dashboard(account.client.id, new Date())
+  async dashboard(account: Account, restaurant = false) {
+    return this.store.dashboard(account.client.id, new Date(), restaurant)
   }
 
   async sales(account: Account, input: unknown) {
@@ -148,7 +157,7 @@ export class ReportService {
         qtySold: round(row.qtySold), qtyRefund: round(row.qtyRefund), taxAmount: round(row.taxAmount), netExcl: round(row.netExcl), netIncl: round(row.netIncl) }))
     }
     const total = reportRows.length
-    return { rows: this.pageRows(reportRows, parsed.data), totals: { qtySold: round(rows.filter((row) => row.qty >= 0).reduce((sum, row) => sum + row.qty, 0)), qtyRefund: round(rows.filter((row) => row.qty < 0).reduce((sum, row) => sum + Math.abs(row.qty), 0)), taxAmount: round(rows.reduce((sum, row) => sum + row.gstAmount, 0)), netExcl: round(rows.reduce((sum, row) => sum + lineValue(row).exclusive, 0)), netIncl: totalInclusive }, pagination: this.pagination(total, parsed.data.page), options }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totals: { qtySold: round(rows.filter((row) => row.qty >= 0).reduce((sum, row) => sum + row.qty, 0)), qtyRefund: round(rows.filter((row) => row.qty < 0).reduce((sum, row) => sum + Math.abs(row.qty), 0)), taxAmount: round(rows.reduce((sum, row) => sum + row.gstAmount, 0)), netExcl: round(rows.reduce((sum, row) => sum + lineValue(row).exclusive, 0)), netIncl: totalInclusive }, pagination: this.pagination(total, parsed.data.page), options }
   }
 
   async paymentCollection(account: Account, input: unknown) {
@@ -163,7 +172,7 @@ export class ReportService {
     for (const row of rows) { const dateValue = parsed.data.crossTab ? '' : formatDate(row.billDate), key = `${dateValue}:${row.paymentModeId}`, current = grouped.get(key) ?? { date: dateValue, paymentMode: row.paymentMode, totalCollection: 0 }; current.totalCollection += row.tenderedChange === 2 ? -row.amount : row.amount; grouped.set(key, current) }
     const reportRows = [...grouped.values()].map((row, index) => ({ id: index + 1, ...row, totalCollection: round(row.totalCollection) }))
     const total = reportRows.length
-    return { rows: this.pageRows(reportRows, parsed.data), totalCollection: round(reportRows.reduce((sum, row) => sum + row.totalCollection, 0)), pagination: this.pagination(total, parsed.data.page), options }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totalCollection: round(reportRows.reduce((sum, row) => sum + row.totalCollection, 0)), pagination: this.pagination(total, parsed.data.page), options }
   }
 
   async taxBreakup(account: Account, input: unknown) {
@@ -200,7 +209,7 @@ export class ReportService {
     const totals: Record<string, number> = { count: reportRows.length, billAmount: round(source.rows.reduce((sum, row) => sum + lineValue(row).inclusive, 0)),
       basicValue: round(source.rows.reduce((sum, row) => sum + lineValue(row).exclusive, 0)), totalAmount: round(source.rows.reduce((sum, row) => sum + lineValue(row).inclusive, 0)),
       ...Object.fromEntries(Object.entries(totalValues).map(([key, value]) => [key, round(value)])) }
-    return { rows: this.pageRows(reportRows, parsed.data), totals, taxRates: rates, options, pagination: this.pagination(reportRows.length, parsed.data.page) }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totals, taxRates: rates, options, pagination: this.pagination(reportRows.length, parsed.data.page) }
   }
 
   async billWiseSales(account: Account, input: unknown) {
@@ -225,7 +234,7 @@ export class ReportService {
     const reportRows = rows.map((row, index) => { const refund = row.qty < 0, value = lineValue(row); return { id: index + 1, billNo: row.billNumber, date: formatDate(row.billDate), itemCode: row.productCode, variantCode: row.variantCode, variantId: row.variantId === null ? null : Number(row.variantId), itemName: row.productName, unitPrice: round(row.salePrice), qty: refund ? 0 : round(row.qty), qtyRefund: refund ? Math.abs(round(row.qty)) : 0, discountPercentage: round(row.discountAmount && row.qty * row.salePrice ? row.discountAmount * 100 / Math.abs(row.qty * row.salePrice) : 0), discountAmount: round(row.discountAmount), gst: round(row.gstPercentage), gstAmount: round(row.gstAmount), paymentMode: row.paymentMode, totalAmount: round(value.inclusive) } })
     const totals = { qty: round(reportRows.reduce((sum, row) => sum + row.qty, 0)), qtyRefund: round(reportRows.reduce((sum, row) => sum + row.qtyRefund, 0)), discountAmount: round(rows.reduce((sum, row) => sum + row.discountAmount, 0)), gstAmount: round(rows.reduce((sum, row) => sum + row.gstAmount, 0)), totalAmount: round(reportRows.reduce((sum, row) => sum + row.totalAmount, 0)) }
     const total = reportRows.length
-    return { rows: this.pageRows(reportRows, parsed.data), totals, pagination: this.pagination(total, parsed.data.page), options: { variants: options.variants } }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totals, pagination: this.pagination(total, parsed.data.page), options: { variants: options.variants } }
   }
 
   async stockMovement(account: Account, input: unknown) {
@@ -247,7 +256,7 @@ export class ReportService {
     if (source.truncated) throw new ApiError(422, `Stock movement report exceeds the ${this.scanLimit} row limit. Narrow the filters or choose a later From date.`)
     const day = (value: Date) => value.toISOString().slice(0, 10)
     const { rows, totals } = stockMovementRows(source, day(from), day(to), parsed.data.reportType)
-    return { rows: this.pageRows(rows, parsed.data), totals, pagination: this.pagination(rows.length, parsed.data.page), options }
+    return { rows: await this.withVariantNames(account, this.pageRows(rows, parsed.data)), totals, pagination: this.pagination(rows.length, parsed.data.page), options }
   }
 
   async transfer(account: Account, direction: 'in' | 'out' | 'adjustment', input: unknown) {
@@ -295,7 +304,7 @@ export class ReportService {
     const totals = { qty: round(rows.reduce((sum, row) => sum + row.qty, 0)), freeQty: round(rows.reduce((sum, row) => sum + row.freeQty, 0)),
       mrpValue: round(rows.reduce((sum, row) => sum + row.mrp * row.qty, 0)), cpValue: round(rows.reduce((sum, row) => sum + row.costPrice * row.qty, 0)),
       salesValue: round(rows.reduce((sum, row) => sum + (row.salePrice ?? 0) * row.qty, 0)), totalAmount: round(rows.reduce((sum, row) => sum + (row.salePrice ?? 0) * row.qty, 0)) }
-    return { rows: this.pageRows(reportRows, parsed.data), totals, valuationNote: rows.some(row => row.salePriceBasis === 'master') ? 'Historical movements without a saved sale price use the current master sale price.' : null, pagination: this.pagination(reportRows.length, parsed.data.page), options }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totals, valuationNote: rows.some(row => row.salePriceBasis === 'master') ? 'Historical movements without a saved sale price use the current master sale price.' : null, pagination: this.pagination(reportRows.length, parsed.data.page), options }
   }
 
   async billSummary(account: Account, input: unknown) {
@@ -307,7 +316,7 @@ export class ReportService {
     const payments = new Map<string, Array<{ mode: string; amount: number }>>()
     for (const row of source.payments) { const key = `${row.billNumber}:${formatDate(row.billDate)}`, list = payments.get(key) ?? []; list.push({ mode: row.paymentMode, amount: round(row.tenderedChange === 2 ? -row.amount : row.amount) }); payments.set(key, list) }
     const allRows = source.bills.map((row, index) => ({ id: index + 1, billNo: row.billNumber, billDate: formatDate(row.billDate), billAmount: round(row.amount), payments: payments.get(`${row.billNumber}:${formatDate(row.billDate)}`) ?? [], smCode: row.salesmanId ? source.salesmanCodes.get(row.salesmanId) ?? '' : '' }))
-    return { rows: this.pageRows(allRows, parsed.data), totals: { count: allRows.length, billAmount: round(allRows.reduce((sum, row) => sum + row.billAmount, 0)), amount: round(allRows.reduce((sum, row) => sum + row.payments.reduce((paymentSum, payment) => paymentSum + payment.amount, 0), 0)) }, pagination: this.pagination(allRows.length, parsed.data.page), options: await this.store.paymentOptions(account.client.id) }
+    return { rows: await this.withVariantNames(account, this.pageRows(allRows, parsed.data)), totals: { count: allRows.length, billAmount: round(allRows.reduce((sum, row) => sum + row.billAmount, 0)), amount: round(allRows.reduce((sum, row) => sum + row.payments.reduce((paymentSum, payment) => paymentSum + payment.amount, 0), 0)) }, pagination: this.pagination(allRows.length, parsed.data.page), options: await this.store.paymentOptions(account.client.id) }
   }
 
   async stockStatus(account: Account, input: unknown) {
@@ -347,7 +356,7 @@ export class ReportService {
         gst: row.gstPercentage, hsnCode: row.hsnCode ?? '', availableQty: round(row.availableQty ?? 0),
         costPrice: money(row.costPrice ?? 0), mrp: money(row.mrp ?? 0), salePrice: money(row.salePrice ?? 0),
         ...stockAge(row.lastInwardDate), ...amounts(row) }))
-    return { rows: this.pageRows(reportRows, request), asOnDate, availability: 'asOf', totals: { availableQty: round(rows.reduce((sum, row) => sum + (row.availableQty ?? 0), 0)), ...roundAmounts(sumAmounts(rows)) }, pagination: this.pagination(reportRows.length, request.page), options }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, request)), asOnDate, availability: 'asOf', totals: { availableQty: round(rows.reduce((sum, row) => sum + (row.availableQty ?? 0), 0)), ...roundAmounts(sumAmounts(rows)) }, pagination: this.pagination(reportRows.length, request.page), options }
   }
 
   async kot(account: Account, input: unknown) {
@@ -359,7 +368,7 @@ export class ReportService {
     if (truncated) throw new ApiError(422, `KOT report exceeds the ${this.scanLimit} row limit. Narrow the filters.`)
     let reportRows: Array<Record<string, unknown>>
     if (parsed.data.reportType === 'summary') { const groups = new Map<string, { date: string; userId: string; kotCount: number; kotCancelled: number }>(); for (const row of rows) { const key = `${formatDate(row.kotDate)}:${row.userId ?? 0n}`, current = groups.get(key) ?? { date: formatDate(row.kotDate), userId: row.userName, kotCount: 0, kotCancelled: 0 }; current.kotCount += 1; if (row.status !== 1) current.kotCancelled += 1; groups.set(key, current) } reportRows = [...groups.values()].map((row, index) => ({ id: index + 1, ...row })) } else reportRows = rows.map((row, index) => ({ id: index + 1, date: formatDate(row.kotDate), userId: row.userName, kotNo: row.kotNo, items: row.items.map((item) => ({ ...item, qty: round(item.qty) })) }))
-    return { rows: this.pageRows(reportRows, parsed.data), pagination: this.pagination(reportRows.length, parsed.data.page), options: { users: options.users } }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), pagination: this.pagination(reportRows.length, parsed.data.page), options: { users: options.users } }
   }
 
   async salesman(account: Account, input: unknown) {
@@ -402,7 +411,7 @@ export class ReportService {
       netSales: round(rows.reduce((sum, r) => sum + r.qty * r.unitPrice - (r.discountAmount ?? r.qty * r.unitPrice * r.discount / 100), 0)),
       commissionAmount: round(rows.reduce((sum, r) => sum + (r.qty * r.unitPrice - (r.discountAmount ?? r.qty * r.unitPrice * r.discount / 100)) * r.commission / 100, 0)),
       amount: round(rows.reduce((sum, r) => sum + r.qty * r.unitPrice - (r.discountAmount ?? r.qty * r.unitPrice * r.discount / 100), 0)) }
-    return { rows: this.pageRows(reportRows, parsed.data), totals, pagination: this.pagination(reportRows.length, parsed.data.page), options: { salesmen: options } }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totals, pagination: this.pagination(reportRows.length, parsed.data.page), options: { salesmen: options } }
   }
 
   async customerSales(account: Account, input: unknown) {
@@ -429,7 +438,7 @@ export class ReportService {
     const keys = ['qtyRecieved', 'qtyRefund', 'taxAmt', 'netExcl', 'netIncl']
     const reportRows: Array<Record<string, unknown>> = [...map.values()].map((row, index) => ({ ...row, id: index + 1, ...Object.fromEntries(keys.map(key => [key, round(row[key])])) }))
     const totals = Object.fromEntries(keys.map(key => [key, round([...map.values()].reduce((sum, row) => sum + row[key], 0))]))
-    return { rows: this.pageRows(reportRows, parsed.data), totals, pagination: this.pagination(reportRows.length, parsed.data.page), options: { customers: options } }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totals, pagination: this.pagination(reportRows.length, parsed.data.page), options: { customers: options } }
   }
 
   async profitMargin(account: Account, input: unknown) {
@@ -460,7 +469,7 @@ export class ReportService {
       ...Object.fromEntries(keys.map(key => [key, round(row[key])])), netProfit: round(profit), profitPercent: row.netSales ? round(profit * 100 / row.netSales) : 0 } }
     const reportRows = [...map.values()].map((row, index) => ({ ...finish(row), id: index + 1 }))
     const totals = finish(Object.fromEntries(keys.map(key => [key, [...map.values()].reduce((sum, row) => sum + row[key], 0)])))
-    return { rows: this.pageRows(reportRows, p), totals, costBasis: p.costBasis, salesBasis: 'excludingGST', pagination: this.pagination(reportRows.length, p.page), options }
+    return { rows: await this.withVariantNames(account, this.pageRows(reportRows, p)), totals, costBasis: p.costBasis, salesBasis: 'excludingGST', pagination: this.pagination(reportRows.length, p.page), options }
   }
 
 }

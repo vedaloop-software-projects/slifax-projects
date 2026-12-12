@@ -90,10 +90,16 @@ export class PrismaIntegrationStore implements IntegrationStore {
   async renewalQuote(clientId: bigint) {
     const client = await this.db.users.findFirst({ where: { id: clientId, trash: 0 } })
     if (!client) return null
-    return { businessName: client.business_name, contactPerson: client.contact_person, email: client.email || null, mobile: client.mobile, amount: Number(client.subscription_final_amount), duration: client.subscription_duration, endDate: client.end_date }
+    const plan = client.plan_id ? await this.findPlan(client.plan_id) : null
+    return { businessName: client.business_name, contactPerson: client.contact_person, email: client.email || null, mobile: client.mobile, amount: Number(client.subscription_final_amount), duration: client.subscription_duration, endDate: client.end_date, gstPercent: Number(client.subscription_gst) || 0, plan }
   }
 
-  async completeRenewal(input: { clientId: bigint; userId: bigint; providerCode: string; orderId: string; gatewayReference: string; amountInPaise: number; paidAt: Date }) {
+  async findPlan(planId: bigint) {
+    const row = await this.db.subscriptionPlans.findFirst({ where: { id: planId, trash: 0 }, select: { id: true, plan_name: true, offer_price: true, status: true } })
+    return row ? { id: row.id, name: row.plan_name, offerPrice: Number(row.offer_price), active: row.status === 1 } : null
+  }
+
+  async completeRenewal(input: { clientId: bigint; userId: bigint; providerCode: string; orderId: string; gatewayReference: string; amountInPaise: number; paidAt: Date; planTerm?: { subtotal: number; gst: number } }) {
     const provider = await this.db.integrationProviders.findUnique({ where: { code: input.providerCode } })
     if (!provider) return { status: 'missing' as const }
     const result = await this.db.$transaction(async tx => {
@@ -101,7 +107,8 @@ export class PrismaIntegrationStore implements IntegrationStore {
       const client = await tx.users.findFirst({ where: { id: input.clientId, trash: 0 } })
       if (!payment || !client) return { status: 'missing' as const }
       if (payment.amount_in_paise !== BigInt(input.amountInPaise)) return { status: 'amount_mismatch' as const }
-      const months = ({ 1: 3, 2: 6, 3: 12 } as Record<number, number>)[client.subscription_duration]
+      const duration = input.planTerm ? 3 : client.subscription_duration
+      const months = ({ 1: 3, 2: 6, 3: 12 } as Record<number, number>)[duration]
       if (!months) return { status: 'missing' as const }
       const previousExpiry = client.end_date
       const base = previousExpiry && previousExpiry > input.paidAt ? new Date(previousExpiry) : new Date(input.paidAt)
@@ -109,13 +116,44 @@ export class PrismaIntegrationStore implements IntegrationStore {
       let collection = await tx.clientPayments.findFirst({ where: { client_id: input.clientId, reference_number: input.gatewayReference, payment_type: 2 } })
       const completed = payment.status === 'paid'
       if (!completed) {
-        collection = await tx.clientPayments.create({ data: { client_id: input.clientId, paid_amount: input.amountInPaise / 100, payment_mode: 2, reference_number: input.gatewayReference, payment_date: input.paidAt, payment_type: 2, subscription_duration: client.subscription_duration, created_by: Number(input.userId), updated_by: Number(input.userId), created_at: input.paidAt, updated_at: input.paidAt } })
-        await tx.users.update({ where: { id: input.clientId }, data: { paid_amount: input.amountInPaise / 100, end_date: renewedUntil, status: 1, updated_by: Number(input.userId), updated_at: input.paidAt } })
+        collection = await tx.clientPayments.create({ data: { client_id: input.clientId, paid_amount: input.amountInPaise / 100, payment_mode: 2, reference_number: input.gatewayReference, payment_date: input.paidAt, payment_type: 2, subscription_duration: duration, created_by: Number(input.userId), updated_by: Number(input.userId), created_at: input.paidAt, updated_at: input.paidAt } })
+        const planAmounts = input.planTerm ? { subscription_duration: 3, subscription_amount: input.planTerm.subtotal, subscription_discount_type: 0, subscription_discount_value: 0, subscription_gst_value: input.planTerm.gst, subscription_final_amount: input.amountInPaise / 100 } : {}
+        await tx.users.update({ where: { id: input.clientId }, data: { ...planAmounts, paid_amount: input.amountInPaise / 100, end_date: renewedUntil, status: 1, updated_by: Number(input.userId), updated_at: input.paidAt } })
         await tx.paymentGatewayTransactions.update({ where: { id: payment.id }, data: { status: 'paid', updated_at: input.paidAt } })
         await tx.audits.create({ data: { client_id: input.clientId, user_id: input.userId, type: 'renewal', description: `Subscription renewed through Cashfree until ${renewedUntil.toISOString().slice(0, 10)}`, created_at: input.paidAt, updated_at: input.paidAt } })
       }
       if (!collection) return { status: 'missing' as const }
-      return { status: completed ? 'already_completed' as const : 'completed' as const, invoice: { invoiceNumber: `REN-${collection.id}`, businessName: client.business_name, amount: input.amountInPaise / 100, paidAt: collection.payment_date ?? input.paidAt, previousExpiry, renewedUntil: completed ? (client.end_date ?? renewedUntil) : renewedUntil, duration: client.subscription_duration, gateway: 'Cashfree', reference: input.gatewayReference } }
+      return { status: completed ? 'already_completed' as const : 'completed' as const, invoice: { invoiceNumber: `REN-${collection.id}`, businessName: client.business_name, amount: input.amountInPaise / 100, paidAt: collection.payment_date ?? input.paidAt, previousExpiry, renewedUntil: completed ? (client.end_date ?? renewedUntil) : renewedUntil, duration, gateway: 'Cashfree', reference: input.gatewayReference } }
+    }, { isolationLevel: 'Serializable' })
+    if (result.status === 'completed') await this.cache?.delete(profileCacheKey(input.clientId))
+    return result
+  }
+
+  async completeUpgrade(input: { clientId: bigint; userId: bigint; providerCode: string; orderId: string; gatewayReference: string; amountInPaise: number; paidAt: Date; planId: bigint; startsOn: Date; endsOn: Date; subtotal: number; gst: number }) {
+    const provider = await this.db.integrationProviders.findUnique({ where: { code: input.providerCode } })
+    if (!provider) return { status: 'missing' as const }
+    const actor = Number(input.userId), paid = input.amountInPaise / 100
+    const result = await this.db.$transaction(async tx => {
+      const payment = await tx.paymentGatewayTransactions.findFirst({ where: { client_id: input.clientId, provider_id: provider.id, external_order_id: input.orderId } })
+      const client = await tx.users.findFirst({ where: { id: input.clientId, trash: 0 } })
+      const plan = await tx.subscriptionPlans.findFirst({ where: { id: input.planId, trash: 0 }, select: { plan_name: true } })
+      if (!payment || !client || !plan) return { status: 'missing' as const }
+      if (payment.amount_in_paise !== BigInt(input.amountInPaise)) return { status: 'amount_mismatch' as const }
+      const completed = payment.status === 'paid', previousExpiry = client.end_date
+      let collection = await tx.clientPayments.findFirst({ where: { client_id: input.clientId, reference_number: input.gatewayReference, payment_type: 2 } })
+      if (!completed) {
+        collection = await tx.clientPayments.create({ data: { client_id: input.clientId, paid_amount: paid, payment_mode: 2, reference_number: input.gatewayReference, payment_date: input.paidAt, payment_type: 2, subscription_duration: 3, created_by: actor, updated_by: actor, created_at: input.paidAt, updated_at: input.paidAt } })
+        await tx.users.update({ where: { id: input.clientId }, data: {
+          plan_id: input.planId, start_date: input.startsOn, end_date: input.endsOn, subscription_duration: 3,
+          subscription_amount: input.subtotal, subscription_discount_type: 0, subscription_discount_value: 0, subscription_gst_value: input.gst, subscription_final_amount: paid,
+          paid_amount: paid, status: 1, updated_by: actor, updated_at: input.paidAt,
+        } })
+        await tx.paymentGatewayTransactions.update({ where: { id: payment.id }, data: { status: 'paid', updated_at: input.paidAt } })
+        await tx.planRequests.updateMany({ where: { client_id: input.clientId, status: 'pending' }, data: { status: 'cancelled', updated_at: input.paidAt } })
+        await tx.audits.create({ data: { client_id: input.clientId, user_id: input.userId, type: 'plan_upgrade', description: `Upgraded to ${plan.plan_name} through Cashfree, ${input.startsOn.toISOString().slice(0, 10)} to ${input.endsOn.toISOString().slice(0, 10)}`, created_at: input.paidAt, updated_at: input.paidAt } })
+      }
+      if (!collection) return { status: 'missing' as const }
+      return { status: completed ? 'already_completed' as const : 'completed' as const, invoice: { invoiceNumber: `UPG-${collection.id}`, businessName: client.business_name, amount: paid, paidAt: collection.payment_date ?? input.paidAt, previousExpiry, renewedUntil: completed ? (client.end_date ?? input.endsOn) : input.endsOn, duration: 3, gateway: 'Cashfree', reference: input.gatewayReference, planName: plan.plan_name, startsOn: completed ? (client.start_date ?? input.startsOn) : input.startsOn } }
     }, { isolationLevel: 'Serializable' })
     if (result.status === 'completed') await this.cache?.delete(profileCacheKey(input.clientId))
     return result

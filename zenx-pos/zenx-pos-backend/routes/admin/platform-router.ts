@@ -21,6 +21,11 @@ const settingsSchema = z.object({
   max_devices_per_user: z.coerce.number().int().min(1, 'At least one device must be allowed.').max(20, 'At most 20 devices can be allowed.').optional(),
   // Default price per paid WhatsApp message, in paise (100 = ₹1.00). A client can override it.
   whatsapp_price_paise: z.coerce.number().int('Price must be in whole paise.').min(1, 'Price must be at least 1 paisa.').max(10_000, 'Price can be at most ₹100.').optional(),
+  // Defaults for stores without their own value.
+  whatsapp_monthly_quota: z.coerce.number().int('Free messages must be a whole number.').min(0, 'Free messages cannot be negative.').max(1_000_000, 'At most 10,00,000 free messages a month.').optional(),
+  ai_daily_credits: z.coerce.number().int('AI credits must be a whole number.').min(0, 'AI credits cannot be negative.').max(10_000, 'At most 10,000 AI credits a day.').optional(),
+  // How plans appear on the website and in the app.
+  plan_price_display: z.enum(['show', 'contact', 'hidden'], { error: 'Choose how plans are shown.' }).optional(),
 })
 const deviceLimitSchema = z.object({ maxLoginDevices: z.union([z.null(), z.coerce.number().int().min(1).max(20)]) })
 const timeZoneSchema = z.object({ timeZone: z.string().trim().max(64).transform((value, context) => validTimeZone(value) ?? (context.addIssue({ code: 'custom', message: 'Choose a valid time zone, such as Asia/Kolkata.' }), z.NEVER)) })

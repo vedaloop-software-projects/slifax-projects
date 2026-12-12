@@ -353,6 +353,9 @@ CREATE TABLE `categories` (
     `category_name` VARCHAR(100) NOT NULL,
     `category_code` VARCHAR(100) NOT NULL,
     `printer_path` VARCHAR(255) NULL,
+    `printer_name` VARCHAR(255) NULL,
+    `connection_type` VARCHAR(50) NULL,
+    `printer_address` VARCHAR(255) NULL,
     `status` TINYINT NOT NULL DEFAULT 1,
     `trash` TINYINT NOT NULL DEFAULT 0,
     `created_by` INTEGER NOT NULL DEFAULT 0,
@@ -579,6 +582,9 @@ CREATE TABLE `table_types` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `client_id` BIGINT UNSIGNED NOT NULL,
     `table_type` VARCHAR(100) NOT NULL,
+    `seats` INTEGER NULL,
+    `air_conditioning` BOOLEAN NOT NULL DEFAULT FALSE,
+    `description` TEXT NULL,
     `status` TINYINT NOT NULL DEFAULT 1,
     `trash` TINYINT NOT NULL DEFAULT 0,
     `created_by` INTEGER NOT NULL DEFAULT 0,
@@ -625,6 +631,8 @@ CREATE TABLE `products` (
     `hsn_code` VARCHAR(8) NOT NULL,
     `tax_id` BIGINT UNSIGNED NOT NULL,
     `product_image` VARCHAR(255) NULL,
+    `add_ons` JSON NULL,
+    `dietary_type` VARCHAR(20) NOT NULL DEFAULT 'not_applicable',
     `status` TINYINT NOT NULL DEFAULT 1,
     `trash` TINYINT NOT NULL DEFAULT 0,
     `created_by` INTEGER NOT NULL DEFAULT 0,
@@ -660,6 +668,7 @@ CREATE TABLE `product_variants` (
     `whole_sale_price` DOUBLE NOT NULL DEFAULT 0,
     `dine_in_price` DOUBLE NOT NULL DEFAULT 0,
     `take_away_price` DOUBLE NOT NULL DEFAULT 0,
+    `vip_price` DOUBLE NULL,
     `salon_duration` INTEGER NULL,
     `variant_qty` DOUBLE NOT NULL DEFAULT 0,
     `priority` INTEGER NULL,
@@ -690,6 +699,10 @@ CREATE TABLE `product_controls` (
     `allow_discount` TINYINT NOT NULL DEFAULT 0,
     `allow_price_override` TINYINT NOT NULL DEFAULT 0,
     `kot_required` TINYINT NOT NULL DEFAULT 0,
+    `dine_in_available` TINYINT NOT NULL DEFAULT 1,
+    `take_away_available` TINYINT NOT NULL DEFAULT 1,
+    `is_combo` TINYINT NOT NULL DEFAULT 0,
+    `is_raw_material` TINYINT NOT NULL DEFAULT 0,
     `kit` TINYINT NOT NULL DEFAULT 0,
     `created_by` INTEGER NOT NULL DEFAULT 0,
     `updated_by` INTEGER NOT NULL DEFAULT 0,
@@ -1164,6 +1177,7 @@ CREATE TABLE `coupons` (
     `updated_by` INTEGER NOT NULL DEFAULT 0,
     `created_at` TIMESTAMP(0) NULL,
     `updated_at` TIMESTAMP(0) NULL,
+    `customer_eligibility` JSON NULL,
 
     INDEX `coupons_client_id_index`(`client_id`),
     INDEX `coupons_from_date_to_date_index`(`from_date`, `to_date`),
@@ -1959,6 +1973,8 @@ CREATE TABLE `kot_temp_tran` (
     `created_at` TIMESTAMP(0) NULL,
     `updated_at` TIMESTAMP(0) NULL,
 
+    `discount_components` JSON NULL,
+
     INDEX `kot_temp_tran_client_id_user_id_index`(`client_id`, `user_id`),
     INDEX `kot_temp_tran_table_session_id_index`(`table_session_id`),
     INDEX `kot_temp_tran_customer_id_index`(`customer_id`),
@@ -2337,3 +2353,17 @@ CREATE TABLE IF NOT EXISTS `document_letterheads` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `document_letterheads_key_unique` (`letterhead_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS reservation_dining_settings (client_id BIGINT UNSIGNED NOT NULL PRIMARY KEY, policy JSON NOT NULL);
+ALTER TABLE table_sessions ADD COLUMN dining_policy JSON NULL;
+ALTER TABLE table_sessions ADD COLUMN guest_count INT NULL;
+ALTER TABLE table_sessions ADD COLUMN departed_at DATETIME NULL;
+ALTER TABLE table_sessions ADD COLUMN cleaned_at DATETIME NULL;
+ALTER TABLE table_sessions ADD COLUMN request_key VARCHAR(100) NULL;
+ALTER TABLE table_reservations ADD COLUMN dining_policy JSON NULL;
+ALTER TABLE table_reservations ADD COLUMN arrived_at DATETIME NULL;
+ALTER TABLE table_reservations ADD COLUMN hold_until DATETIME NULL;
+
+ALTER TABLE table_reservations ADD COLUMN request_key VARCHAR(100) NULL;
+ALTER TABLE table_reservations ADD UNIQUE INDEX table_reservations_client_request_key (client_id, request_key);
+ALTER TABLE table_sessions ADD UNIQUE INDEX table_sessions_client_request_key (client_id, request_key);

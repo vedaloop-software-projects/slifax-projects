@@ -9,7 +9,7 @@ const jsonOnly: RequestHandler = (request, response, next) => { if (!request.is(
 
 export function createReportRouter(auth: AuthService, service: ReportService) {
   const router = Router(), protectedRoute = authenticate(auth), account = (response: Response) => (response.locals as AuthenticatedLocals).account
-  router.get('/getDashboard', protectedRoute, handle(async (_request, response) => { response.json({ success: true, message: 'Dashboard fetched successfully.', data: await service.dashboard(account(response)) }) }))
+  router.get('/getDashboard', protectedRoute, handle(async (request, response) => { response.json({ success: true, message: 'Dashboard fetched successfully.', data: await service.dashboard(account(response), request.query.restaurant === '1') }) }))
   router.post('/getReportVariants', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Report variants fetched successfully.', data: await service.variants(account(response), request.body) }) }))
   router.post('/getProfitMarginReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Profit margin report fetched successfully.', data: await service.profitMargin(account(response), request.body) }) }))
   router.post('/getSalesReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Sales report fetched successfully.', data: await service.sales(account(response), request.body) }) }))

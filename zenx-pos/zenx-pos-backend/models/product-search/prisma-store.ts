@@ -10,7 +10,7 @@ export class PrismaProductSearchStore implements ProductSearchStore {
     const term = rawTerm.trim()
     const exactTerms = lookupCandidates(term)
     const activeVariant = { client_id: clientId, status: 1, trash: 0 }
-    const [exactVariants, exactProduct] = await Promise.all([
+    const [exactVariants, exactProduct] = term ? await Promise.all([
       this.prisma.productVariants.findMany({
         where: { ...activeVariant, OR: exactTerms.flatMap(value => [{ variant_code: value }, { ean_code: value }]) },
         orderBy: { id: 'asc' },
@@ -20,11 +20,24 @@ export class PrismaProductSearchStore implements ProductSearchStore {
         where: { client_id: clientId, product_code: { in: exactTerms }, status: 1, trash: 0 },
         select: { id: true },
       }),
-    ])
+    ]) : [[], null] as const
 
-    let variants = exactVariants
+    let variants = [...exactVariants]
     let truncated = exactVariants.length > limit
-    if (exactProduct) {
+    if (!term) {
+      const products = await this.prisma.products.findMany({
+        where: { client_id: clientId, status: 1, trash: 0 },
+        orderBy: { id: 'desc' },
+        select: { id: true },
+        take: limit,
+      })
+      variants = await this.prisma.productVariants.findMany({
+        where: { ...activeVariant, product_id: { in: products.map(product => product.id) } },
+        orderBy: [{ product_id: 'desc' }, { priority: 'asc' }, { id: 'asc' }],
+        take: limit + 1,
+      })
+      truncated = variants.length > limit
+    } else if (exactProduct) {
       variants = await this.prisma.productVariants.findMany({ where: { ...activeVariant, product_id: exactProduct.id }, orderBy: [{ priority: 'asc' }, { id: 'asc' }], take: limit + 1 })
       truncated ||= variants.length > limit
     } else if (!exactVariants.length) {

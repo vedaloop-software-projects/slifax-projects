@@ -29,15 +29,19 @@ class MemoryStore implements WhatsAppStore {
 
   async settings() { return { ...this.client } }
   async defaultPricePaise() { return this.defaultPrice }
+  async defaultMonthlyQuota() { return 0 }
   async freeUsed(_clientId: bigint, month: Month, holdSince: Date) {
     return this.messages.filter(m => m.charge === 'free' && m.createdAt >= month.gte && m.createdAt < month.lt && (ACTIVE.includes(m.status) || m.status === 'awaiting_payment' && m.createdAt >= holdSince)).length
   }
   async templates(activeOnly: boolean) { return this.tmpl.filter(t => !activeOnly || t.status === 1) }
   async template(id: bigint) { return this.tmpl.find(t => t.id === id) ?? null }
   async customers(_clientId: bigint, ids: bigint[]) { return this.people.filter(p => ids.includes(p.id)) }
+  bills = [{ billNo: 42, day: '2026-11-13', amount: 1180.5, mode: 1, customerId: 11n, customerName: 'Ravi Kumar', customerMobile: '9000000001' }, { billNo: 43, day: '2026-11-13', amount: 99, mode: 1, customerId: null, customerName: null, customerMobile: null }, { billNo: 44, day: '2026-11-13', amount: 50, mode: 5, customerId: null, customerName: null, customerMobile: '9000000002' }]
+  billDays: Date[] = []
+  async bill(_clientId: bigint, billNo: number, day: Date) { this.billDays.push(day); return this.bills.find(b => b.billNo === billNo) ?? null }
   async createCampaign(input: CreateCampaignInput) {
     const freeUsed = await this.freeUsed(input.clientId, input.month, input.holdSince)
-    const plan = planSend({ recipients: input.recipients.length, quota: this.client.monthlyQuota, freeUsed, pricePaise: this.client.pricePaise ?? input.defaultPricePaise, walletPaise: this.client.walletPaise, mode: input.mode, expectedAmountPaise: input.expectedAmountPaise })
+    const plan = planSend({ recipients: input.recipients.length, quota: this.client.monthlyQuota ?? input.defaultMonthlyQuota, freeUsed, pricePaise: this.client.pricePaise ?? input.defaultPricePaise, walletPaise: this.client.walletPaise, mode: input.mode, expectedAmountPaise: input.expectedAmountPaise })
     if (!plan.ok) return { plan, campaignId: null }
     const id = BigInt(this.campaignsList.length + 1), now = this.clock()
     this.campaignsList.push({ id, clientId: input.clientId, content: input.content, templateName: input.templateName, recipientCount: plan.quote.recipients, freeCount: plan.quote.free, paidCount: plan.quote.paid, pricePaise: plan.quote.pricePaise, amountPaise: plan.quote.amountPaise, paymentMode: plan.paymentMode, orderId: plan.paymentMode === 'online' ? input.orderId : null, status: plan.status, sentCount: 0, failedCount: 0, refundedPaise: 0, createdAt: now, paidAt: null, completedAt: null })
@@ -110,7 +114,7 @@ class MemoryStore implements WhatsAppStore {
   async campaign(_clientId: bigint, id: bigint) { const c = this.campaignsList.find(x => x.id === id); return c ? { campaign: c, messages: this.messages.filter(m => m.campaignId === id).map(m => ({ id: m.id, customerName: m.customerName, mobile: m.mobile, body: m.body, charge: m.charge, status: m.status, error: m.error, sentAt: null })) } : null }
   async walletTransactions() { return { rows: [...this.wallet].reverse(), total: this.wallet.length } }
   async saveTemplate(_id: bigint | null, input: TemplateInput) { this.tmpl.push({ id: 99n, ...input, updatedAt: null }); return 99n }
-  async setClientSettings(_clientId: bigint, input: { enabled: boolean; monthlyQuota: number; pricePaise: number | null }) { Object.assign(this.client, input); return true }
+  async setClientSettings(_clientId: bigint, input: { enabled: boolean; monthlyQuota: number | null; pricePaise: number | null }) { Object.assign(this.client, input); return true }
   async adjustWallet(_clientId: bigint, amountPaise: number) { if (this.client.walletPaise + amountPaise < 0) return null; this.move(amountPaise, 'adjustment', null, null); return this.client.walletPaise }
 }
 
@@ -325,4 +329,39 @@ test('super admin: per-client quota and price, wallet adjustments, template rule
   await assert.rejects(() => service.saveTemplate(null, { name: 'Bad', body: 'Hi {{Customer Name}}', providerTemplate: 'bad' }, 1n), (error: { status: number }) => error.status === 422)
   await assert.rejects(() => service.saveTemplate(null, { name: 'Bad', body: 'Hi there friend', providerTemplate: 'Has Spaces' }, 1n), (error: { status: number }) => error.status === 422)
   assert.deepEqual(await service.saveTemplate(null, { name: 'Diwali', body: 'Happy {{festival}}, {{customer_name}}!', providerTemplate: 'zenxpos_diwali' }, 1n), { id: 99, variables: [{ key: 'festival', label: 'Festival' }, { key: 'customer_name', label: 'Customer name' }] })
+})
+
+test('bill on WhatsApp: any billing user sends a saved sale bill, free first then the wallet', async () => {
+  const { store, service, provider } = setup()
+  store.tmpl.push({ id: 9n, name: 'Bill receipt', category: 'bill', body: 'Hi {{customer_name}}, thank you for shopping at {{store_name}}. Bill {{bill_no}} dated {{bill_date}}: Rs. {{amount}}.', providerTemplate: 'zenxpos_bill_receipt', language: 'en', status: 1, sortOrder: 0, updatedAt: null })
+  assert.equal((await service.overview(staff)).billMessages, true)
+  // The bill template is not offered for campaigns.
+  assert.equal((await service.templates(admin)).templates.some(t => t.id === 9), false)
+  const sent = await service.sendBill(staff, { billNumber: 42, billDate: '13-11-2026' })
+  assert.equal(sent.mobile, '9000000001'); assert.equal(sent.free, true)
+  // Looked up on the store's business day: 13 Nov in India.
+  assert.equal(store.billDays[0]!.toISOString(), '2026-11-12T18:30:00.000Z')
+  const message = store.messages.at(-1)!
+  assert.equal(message.body, 'Hi Ravi Kumar, thank you for shopping at Asha Stores. Bill 42 dated 13-11-2026: Rs. 1180.50.')
+  assert.deepEqual(store.campaignsList.at(-1)!.content.values, { bill_no: '42', bill_date: '13-11-2026', amount: '1180.50', store_name: 'Asha Stores' })
+  await assert.rejects(() => service.sendBill(staff, { billNumber: 43, billDate: '13-11-2026' }), /10-digit mobile/)
+  assert.equal((await service.sendBill(staff, { billNumber: 43, billDate: '13-11-2026', mobile: '+91 90000 00003' })).mobile, '9000000003')
+  await assert.rejects(() => service.sendBill(staff, { billNumber: 44, billDate: '13-11-2026' }), /Only sale bills/)
+  await assert.rejects(() => service.sendBill(staff, { billNumber: 99, billDate: '13-11-2026' }), /Bill not found/)
+  // Quota of 3 used (two bills + this one); the next needs the wallet, which is empty.
+  await service.sendBill(staff, { billNumber: 42, billDate: '13-11-2026' })
+  await assert.rejects(() => service.sendBill(staff, { billNumber: 42, billDate: '13-11-2026' }), /free WhatsApp messages are used up/)
+  store.client.walletPaise = 500
+  const paid = await service.sendBill(staff, { billNumber: 42, billDate: '13-11-2026' })
+  assert.equal(paid.free, false); assert.equal(paid.amount, 1.2)
+  assert.ok(provider)
+})
+
+test('bill on WhatsApp: off until the store has WhatsApp and a bill template', async () => {
+  const { store, service } = setup()
+  assert.equal((await service.overview(admin)).billMessages, false)
+  await assert.rejects(() => service.sendBill(admin, { billNumber: 42, billDate: '13-11-2026' }), /not set up yet/)
+  store.client.enabled = false
+  await assert.rejects(() => service.sendBill(admin, { billNumber: 42, billDate: '13-11-2026' }), /not enabled/)
+  await assert.rejects(() => service.sendBill(admin, { billNumber: 42, billDate: '2026-11-13' }), /Invalid bill/)
 })

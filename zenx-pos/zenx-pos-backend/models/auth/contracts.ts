@@ -1,3 +1,4 @@
+import type { PurchaseAccess } from '../access/purchase.ts'
 export type Account = {
   user: {
     id: bigint
@@ -21,6 +22,11 @@ export type Account = {
     endDate: Date | null
     // IANA zone of the store (users.time_zone); null means Asia/Kolkata.
     timeZone?: string | null
+    // Subscription plan (users.plan_id); null means no plan, so every paid module is locked.
+    planId?: bigint | null
+    // End of the store's one free trial of the paid modules (users.plan_trial_ends_at);
+    // null means the trial was never started.
+    planTrialEndsAt?: Date | null
   }
   businessType: string | null
   roleTitle: string | null
@@ -46,6 +52,10 @@ export interface AuthStore {
   findAccountByLogin(login: string): Promise<Account | null>
   findAccountByIdentity(userId: bigint, clientId: bigint): Promise<Account | null>
   listPermissions(clientId: bigint, roleId: number): Promise<PermissionRow[]>
+  // The purchase screens the role may use (Access Levels → Purchase); see models/access/purchase.ts.
+  listPurchaseAccess?(clientId: bigint, roleId: number, isAdmin?: boolean): Promise<PurchaseAccess>
+  // Whether ZenxPOS AI is on for the store (super admin) with credits to use each day.
+  aiEnabled?(clientId: bigint): Promise<boolean>
   getProfile(clientId: bigint): Promise<Profile | null>
   recordAudit(account: Account, type: string, description: string): Promise<void>
   changePassword(account: Account, expectedHash: string, passwordHash: string): Promise<Date>

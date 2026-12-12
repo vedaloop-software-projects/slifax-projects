@@ -8,6 +8,8 @@ const text = z.string().trim().max(255).nullable().default(null);
 const description = z.object({ id: z.number().int().positive().safe().nullable().default(null), description: z.string().trim().min(1).max(255) });
 const hardware = z.object({
   printerPath: text, networkPath: text, kotPrinterPath: text,
+  kotPrinterRouting: z.enum(["off", "shared", "separate", "category"]).optional(),
+  billItemGrouping: z.enum(["normal", "category"]).optional(),
   barcodePath: text, barcodePrinterName: text, barcodePort: text,
   weighingMachineBrand: text, weighingMachinePort: text,
   printMode: z.enum(['escpos', 'image']).default('escpos'),
@@ -35,11 +37,51 @@ export class SettingsService {
   }
   private result(value:string) { if(value==='saved')return; if(value==='payment_mode_missing')throw new ApiError(422,'Payment mode not found.'); throw new ApiError(404,'Description not found.'); }
   async getHardware(account:Account){await this.auth(account,'view','hardware');return this.s.getHardware(account.client.id)}
-  async saveHardware(account:Account,input:unknown){await this.auth(account,'edit','hardware');const parsed=hardware.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid hardware settings.');await this.s.saveHardware(account,parsed.data)}
-  async getBilling(account:Account){await this.auth(account,'view','billing');const value=await this.s.getBilling(account.client.id);return{...value,descriptions:value.descriptions.map(item=>({...item,id:Number(item.id)}))}}
+  async saveHardware(account: Account, input: unknown) {
+    await this.auth(account, 'edit', 'hardware');
+    const parsed = hardware.safeParse(input);
+    if (!parsed.success) throw new ApiError(422, 'Invalid hardware settings.');
+    const data = parsed.data;
+    if (data.kotPrinterRouting === 'shared' && !data.printerPath) {
+      throw new ApiError(422, 'Choose a receipt printer to share it with KOT.');
+    }
+    if ((data.kotPrinterRouting === 'separate' || data.kotPrinterRouting === 'category') && !data.kotPrinterPath) {
+      throw new ApiError(422, 'Choose a default kitchen printer.');
+    }
+    await this.s.saveHardware(account, data);
+  }
+  async getBilling(account: Account) {
+    await this.auth(account, 'view', 'billing');
+    const [value, printer] = await Promise.all([
+      this.s.getBilling(account.client.id),
+      this.s.getHardware(account.client.id),
+    ]);
+    return {
+      ...value,
+      receiptPrinterPath: printer.printerPath,
+      billItemGrouping: printer.billItemGrouping ?? 'normal',
+      descriptions: value.descriptions.map(item => ({ ...item, id: Number(item.id) })),
+    };
+  }
   async saveBilling(account:Account,input:unknown){await this.auth(account,'edit','billing');const parsed=billing.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid billing settings.');this.result(await this.s.saveBilling(account,{...parsed.data,descriptions:parsed.data.descriptions.map(item=>({...item,id:item.id===null?null:BigInt(item.id)}))}))}
   async deleteBilling(account:Account,input:unknown){await this.auth(account,'edit','billing');const parsed=one.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid description ID.');this.result(await this.s.deleteBillingDescription(account,BigInt(parsed.data.id)))}
   async getKot(account:Account){await this.auth(account,'view','kot');const value=await this.s.getKot(account.client.id);return{...value,descriptions:value.descriptions.map(item=>({...item,id:Number(item.id)}))}}
+  async getKotPrintSettings(account: Account) {
+    await this.auth(account, 'view', 'kot');
+    const [kot, hardware] = await Promise.all([this.s.getKot(account.client.id), this.s.getHardware(account.client.id)]);
+    const routing = hardware.kotPrinterRouting ?? (hardware.kotPrinterPath ? 'separate' : 'off');
+    return {
+      kotFormatNumber: kot.kotFormatNumber ?? 'KOT002',
+      kotPrinterRouting: routing,
+      kotPrinterPath: routing === 'shared' ? hardware.printerPath : hardware.kotPrinterPath,
+    };
+  }
+  async saveKotFormat(account: Account, input: unknown) {
+    await this.auth(account, 'edit', 'kot');
+    const parsed = z.object({ kotFormatNumber: z.enum(['KOT001', 'KOT002']) }).strict().safeParse(input);
+    if (!parsed.success) throw new ApiError(422, 'Invalid KOT format.');
+    await this.s.saveKotFormat(account, parsed.data.kotFormatNumber);
+  }
   async saveKot(account:Account,input:unknown){await this.auth(account,'edit','kot');const parsed=kot.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid KOT settings.');this.result(await this.s.saveKot(account,{...parsed.data,descriptions:parsed.data.descriptions.map(item=>({...item,id:item.id===null?null:BigInt(item.id)}))}))}
   async deleteKot(account:Account,input:unknown){await this.auth(account,'edit','kot');const parsed=one.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid description ID.');this.result(await this.s.deleteKotDescription(account,BigInt(parsed.data.id)))}
 }

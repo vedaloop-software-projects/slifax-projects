@@ -54,7 +54,7 @@ function TemplateForm({ template, onClose, onSaved }: { template?: WhatsAppTempl
     <div className="wa-template-grid"><div>
       <div className="form-grid">
         <label><FieldLabel required>Name stores see</FieldLabel><input required maxLength={100} value={values.name} onChange={(e) => set('name', e.target.value)}/></label>
-        <label><FieldLabel required>Category</FieldLabel><select value={values.category} onChange={(e) => set('category', e.target.value)}><option value="marketing">Marketing (offers, wishes)</option><option value="utility">Utility (thank-you, reminders)</option></select></label>
+        <label><FieldLabel required>Category</FieldLabel><select value={values.category} onChange={(e) => set('category', e.target.value)}><option value="marketing">Marketing (offers, wishes)</option><option value="utility">Utility (thank-you, reminders)</option><option value="bill">Bill (sent from Billing; uses bill_no, bill_date, amount)</option></select></label>
         <label className="span-2"><FieldLabel required>Message</FieldLabel><textarea required maxLength={1024} rows={5} value={values.body} onChange={(e) => set('body', e.target.value)}/><small className="client-field-help">Use {'{{customer_name}}'} and {'{{store_name}}'} (filled automatically) and your own blanks like {'{{offer_details}}'}. They are sent to VedaLoop in the order they first appear: {keys.length ? keys.map((key, index) => `{{${index + 1}}} = ${key}`).join(', ') : 'none yet'}.</small></label>
         <label><FieldLabel required>VedaLoop template name</FieldLabel><input required pattern="[a-z0-9_]+" value={values.providerTemplate} onChange={(e) => set('providerTemplate', e.target.value.trim())} placeholder="zenxpos_special_offer"/><small className="client-field-help">Exactly as approved in the VedaLoop console.</small></label>
         <label><FieldLabel required>Language</FieldLabel><input required value={values.language} onChange={(e) => set('language', e.target.value.trim())} placeholder="en"/></label>
@@ -70,11 +70,11 @@ function TemplateForm({ template, onClose, onSaved }: { template?: WhatsAppTempl
 export function ClientWhatsAppModal({ clientId, businessName, onClose }: { clientId: string; businessName: string; onClose: () => void }) {
   const [data, setData] = useState<WhatsAppClientSettings>(), [form, setForm] = useState({ enabled: true, monthlyQuota: '0', price: '' }), [adjust, setAdjust] = useState({ amount: '', note: '' })
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [saving, setSaving] = useState(false)
-  const apply = (next: WhatsAppClientSettings) => { setData(next); setForm({ enabled: next.enabled, monthlyQuota: String(next.monthlyQuota), price: next.price === null ? '' : next.price.toFixed(2) }) }
+  const apply = (next: WhatsAppClientSettings) => { setData(next); setForm({ enabled: next.enabled, monthlyQuota: next.monthlyQuota === null ? '' : String(next.monthlyQuota), price: next.price === null ? '' : next.price.toFixed(2) }) }
   useEffect(() => { void api.clientWhatsapp(clientId).then(apply).catch((reason) => setError(errorText(reason))) }, [clientId])
   async function save(event: FormEvent) {
     event.preventDefault(); setSaving(true); setError(''); setNotice('')
-    try { apply(await api.saveClientWhatsapp(clientId, { enabled: form.enabled, monthlyQuota: Number(form.monthlyQuota), price: form.price.trim() })); setNotice('WhatsApp settings saved.') } catch (reason) { setError(errorText(reason)) } finally { setSaving(false) }
+    try { apply(await api.saveClientWhatsapp(clientId, { enabled: form.enabled, monthlyQuota: form.monthlyQuota.trim() === '' ? null : Number(form.monthlyQuota), price: form.price.trim() })); setNotice('WhatsApp settings saved.') } catch (reason) { setError(errorText(reason)) } finally { setSaving(false) }
   }
   async function credit(event: FormEvent) {
     event.preventDefault(); setSaving(true); setError(''); setNotice('')
@@ -84,10 +84,10 @@ export function ClientWhatsAppModal({ clientId, businessName, onClose }: { clien
     {error && <div className="alert error">{error}</div>}{notice && <div className="alert success">{notice}</div>}
     {!data && !error && <div className="loading-bar">Loading…</div>}
     {data && <>
-      <div className="metric-grid"><div className="metric"><span>Free used · {data.month}</span><b>{data.freeUsed} / {data.monthlyQuota}</b></div><div className="metric"><span>Price per extra message</span><b>{rupees(data.effectivePrice)}</b><small>{data.price === null ? 'Platform default' : 'Client price'}</small></div><div className="metric"><span>Wallet balance</span><b>{rupees(data.wallet)}</b></div></div>
+      <div className="metric-grid"><div className="metric"><span>Free used · {data.month}</span><b>{data.freeUsed} / {data.effectiveMonthlyQuota}</b>{data.monthlyQuota === null && <small>Platform default</small>}</div><div className="metric"><span>Price per extra message</span><b>{rupees(data.effectivePrice)}</b><small>{data.price === null ? 'Platform default' : 'Client price'}</small></div><div className="metric"><span>Wallet balance</span><b>{rupees(data.wallet)}</b></div></div>
       <form className="form-section" onSubmit={save}><h3>Plan</h3><div className="form-grid thirds">
         <label className="checkbox-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}/> WhatsApp messaging enabled</label>
-        <label><FieldLabel required>Free messages per month</FieldLabel><input type="number" min={0} max={1000000} step={1} required value={form.monthlyQuota} onChange={(e) => setForm({ ...form, monthlyQuota: e.target.value })}/></label>
+        <label><FieldLabel>Free messages per month</FieldLabel><input type="number" min={0} max={1000000} step={1} value={form.monthlyQuota} placeholder={`Default ${data.defaultMonthlyQuota}`} onChange={(e) => setForm({ ...form, monthlyQuota: e.target.value })}/></label>
         <label><FieldLabel>Price per extra message (₹)</FieldLabel><input type="number" min={0.01} max={100} step={0.01} value={form.price} placeholder={`Default ${data.defaultPrice.toFixed(2)}`} onChange={(e) => setForm({ ...form, price: e.target.value })}/></label>
       </div><div className="form-actions"><button className="button primary" disabled={saving}>Save plan</button></div></form>
       <form className="form-section" onSubmit={credit}><h3>Wallet adjustment</h3><p className="section-help">Credit (e.g. a launch bonus) or debit (a correction) the store's WhatsApp wallet. Use a minus sign to debit. Recorded in the wallet history the store sees.</p><div className="form-grid thirds">

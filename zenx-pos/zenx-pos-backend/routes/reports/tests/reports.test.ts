@@ -471,6 +471,53 @@ test('dashboard series SQL keeps bound timezone offsets out of GROUP BY', async 
   assert.equal(query!.values.includes('+05:30'), true)
 })
 
+test('restaurant dashboard uses KOT totals and keeps the retail response unchanged', async () => {
+  const { PrismaReportStore } = await import('../../../models/reports/prisma-store.ts')
+  const now = new Date('2026-10-30T12:00:00Z')
+  const none = { findMany: async () => [] }
+  let restaurantQueries = 0
+  const fake = {
+    $queryRaw: async (query: { sql: string } | TemplateStringsArray) => {
+      const sql = 'sql' in query ? query.sql : query.join('?')
+      if (sql.includes('FROM table_sessions')) return [{ id: 4n, date: now, amount: 300 }]
+      if (sql.includes('FROM kot_temp_tran')) return [{ id: 9n, date: now, amount: 125 }]
+      if (sql.includes('FROM kot_bill_payments')) return [{ paymentModeId: 1n, paymentMode: 'Cash', amount: 1650 }]
+      if (sql.includes('FROM kot_bill_mast')) return [{ period_type: 'weekly', period_key: '2026-10-29', total: 1100 }]
+      return []
+    },
+    $transaction: async (queries: Promise<unknown>[]) => {
+      restaurantQueries++
+      return Promise.all(queries)
+    },
+    billMaster: none, prevBillMaster: none, billPayments: none, prevBillPayments: none,
+    paymentModes: none, expenses: none, billTran: none, prevBillTran: none, customers: none,
+    kotBillMast: {
+      groupBy: async () => [{ bill_type: 0, _count: { _all: 12 }, _sum: { grand_total: 1200 } }],
+      findMany: async () => [{ id: 1n, bill_no: 'K1', bill_date: now, bill_type: 0, grand_total: 100, bill_mode: 5 }],
+    },
+    kotPrevBillMast: {
+      ...none,
+      groupBy: async () => [{ bill_type: 2, _count: { _all: 3 }, _sum: { grand_total: 450 } }],
+    },
+  }
+  const store = new PrismaReportStore(fake as never)
+  const retail = await store.dashboard(7n, now)
+  assert.equal(restaurantQueries, 0)
+  assert.equal('restaurant' in retail, false)
+  assert.equal(retail.totalSales, 0)
+
+  const restaurant = await store.dashboard(7n, now, true)
+  assert.equal(restaurantQueries, 1)
+  assert.equal(restaurant.totalSales, 1650)
+  assert.equal(restaurant.totalBills, 15)
+  assert.equal(restaurant.salesPercentage, 50)
+  assert.equal(restaurant.paymentSummary[0]?.amount, 1650)
+  assert.deepEqual(restaurant.restaurant?.dineIn, { count: 12, amount: 1200 })
+  assert.deepEqual(restaurant.restaurant?.takeAway, { count: 3, amount: 450 })
+  assert.deepEqual(restaurant.restaurant?.active, { dineInCount: 1, takeAwayCount: 1, amount: 425 })
+  assert.deepEqual(restaurant.restaurant?.recentOrders.map(order => order.status), ['Active', 'Active', 'Cancelled'])
+})
+
 test('stock movement balances work back from current stock and add up per day and per group', async () => {
   const store = new Store(), service = new ReportService(store, new Auth(), 25)
   const variant = (variantId: bigint, currentQty: number) => ({ productId: 2n, variantId, productCode: 'P1', variantCode: `V${variantId}`, productName: 'Rice', category: 'Food', subCategory: 'Grains', brand: 'Acme', currentQty })
@@ -487,13 +534,13 @@ test('stock movement balances work back from current stock and add up per day an
   assert.deepEqual(store.movementFilters?.from, new Date('2026-09-30T18:30:00Z'))
   const summary = await service.stockMovement(account, { fromDate: '01-10-2026', toDate: '02-10-2026' })
   // The variant without movements still counts towards the group's balances.
-  assert.deepEqual(summary.rows, [{ id: 1, category: 'Food', subCategory: 'Grains', brand: 'Acme', openingBalance: 40, stockIn: 20, freeQty: 2, stockOut: 3, stockAdjust: -2, sales: 4, freeSales: 1, refund: 1, closingBalance: 53 }])
+  assert.deepEqual(summary.rows, [{ id: 1, category: 'Food', subCategory: 'Grains', brand: 'Acme', openingBalance: 40, stockIn: 20, freeQty: 2, purchase: 0, purchaseFree: 0, purchaseReturn: 0, stockOut: 3, stockAdjust: -2, sales: 4, freeSales: 1, refund: 1, closingBalance: 53 }])
   assert.equal(summary.totals.closingBalance, 53)
   store.movement = { variants: [], movements: [], truncated: true }
   await assert.rejects(() => service.stockMovement(account, { fromDate: '01-10-2026', toDate: '02-10-2026' }), (error: any) => error.status === 422)
 })
 
-test('stock movement source classifies transfers, adjustments, bills and KOT lines', async () => {
+test('stock movement source classifies transfers, adjustments, bills, KOT lines, GRNs and purchase returns', async () => {
   const { PrismaReportStore } = await import('../../../models/reports/prisma-store.ts')
   const list = (rows: unknown[]) => ({ findMany: async () => rows })
   const at = (iso: string) => new Date(iso)
@@ -518,12 +565,16 @@ test('stock movement source classifies transfers, adjustments, bills and KOT lin
     ]),
     prevBillMaster: list([]), prevBillTran: list([]),
     kotBillMast: list([{ bill_no: 'K1' }]), kotBillTran: list([{ bill_date: at('2026-10-01T06:00:00Z'), variant_id: 3n, qty: 4 }]),
+    // A posted GRN brings 15 + 1 free in; a posted purchase return takes 2 out.
+    grns: list([{ id: 21n, grn_date: at('2026-10-01T00:00:00Z') }]), grnLines: list([{ grn_id: 21n, variant_id: 3n, accepted_qty: 15, free_qty: 1 }]),
+    purchaseReturns: list([{ id: 22n, prn_date: at('2026-10-01T00:00:00Z') }]), purchaseReturnLines: list([{ prn_id: 22n, variant_id: 3n, return_qty: 2 }]),
   }
   const source = await new PrismaReportStore(fake as never).stockMovementSource(7n, { fromDay: at('2026-10-01T00:00:00Z'), from: at('2026-09-30T18:30:00Z') }, 100)
   // The refunds at 19:00 UTC fall on 2 Oct in India; a free item refunded at price 0 returns stock too.
   assert.deepEqual(source.movements.map(move => [move.day, move.kind, move.qty]), [
     ['2026-10-01', 'stockIn', 10], ['2026-10-01', 'freeIn', 2], ['2026-10-01', 'stockOut', 1], ['2026-10-01', 'adjust', -2],
     ['2026-10-01', 'sales', 3], ['2026-10-01', 'freeSales', 1], ['2026-10-02', 'refund', 2], ['2026-10-02', 'refund', 1], ['2026-10-01', 'sales', 4],
+    ['2026-10-01', 'purchase', 15], ['2026-10-01', 'purchaseFree', 1], ['2026-10-01', 'purchaseReturn', 2],
   ])
   assert.deepEqual(source.variants.map(row => [row.category, row.currentQty]), [['Food', 40]])
   assert.equal((await new PrismaReportStore(fake as never).stockMovementSource(7n, { fromDay: at('2026-10-01T00:00:00Z'), from: at('2026-09-30T18:30:00Z') }, 5)).truncated, true)
