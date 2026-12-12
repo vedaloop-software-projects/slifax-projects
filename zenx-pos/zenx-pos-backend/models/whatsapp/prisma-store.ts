@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import type { CampaignContent, CampaignRow, CreateCampaignInput, Month, OutboundRow, PaymentResult, TemplateInput, WhatsAppStore } from './contracts.ts'
 import { advances, DEFAULT_PRICE_PAISE, planSend } from './plan.ts'
+import { dayRange } from '../billing/day-close.ts'
 
 type Tx = Prisma.TransactionClient
 // Statuses that count against the monthly quota (handed over or about to be).
@@ -59,6 +60,15 @@ export class PrismaWhatsAppStore implements WhatsAppStore {
     if (!ids.length) return []
     const rows = await this.prisma.customers.findMany({ where: { client_id: clientId, id: { in: ids }, trash: 0 }, select: { id: true, customer_name: true, mobile: true } })
     return rows.map(row => ({ id: row.id, name: row.customer_name, mobile: row.mobile }))
+  }
+
+  async bill(clientId: bigint, billNo: number, day: Date) {
+    const where = { client_id: clientId, bill_num: billNo, bill_date: dayRange(day) }
+    const select = { bill_num: true, net_amount: true, bill_mode: true, customer_id: true } as const
+    const row = await this.prisma.billMaster.findFirst({ where, select }) ?? await this.prisma.prevBillMaster.findFirst({ where, select })
+    if (!row) return null
+    const customer = row.customer_id ? await this.prisma.customers.findFirst({ where: { id: row.customer_id, client_id: clientId }, select: { customer_name: true, mobile: true } }) : null
+    return { billNo: row.bill_num, amount: Number(row.net_amount), mode: row.bill_mode, customerId: row.customer_id, customerName: customer?.customer_name ?? null, customerMobile: customer?.mobile ?? null }
   }
 
   async createCampaign(input: CreateCampaignInput) {

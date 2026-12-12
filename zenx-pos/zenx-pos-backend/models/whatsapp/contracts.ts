@@ -51,6 +51,8 @@ export interface WhatsAppStore {
   templates(activeOnly: boolean): Promise<Template[]>
   template(id: bigint): Promise<Template | null>
   customers(clientId: bigint, ids: bigint[]): Promise<Array<{ id: bigint; name: string | null; mobile: string | null }>>
+  // The bill numbered billNo on the store's business day `day` (current or previous bills).
+  bill(clientId: bigint, billNo: number, day: Date): Promise<BillSummary | null>
 
   // Locks the client row, decides free/paid/wallet with planSend, then writes the campaign,
   // its messages and any wallet debit in one transaction.
@@ -83,5 +85,11 @@ export interface WhatsAppStore {
   setClientSettings(clientId: bigint, input: { enabled: boolean; monthlyQuota: number | null; pricePaise: number | null }, adminId: bigint): Promise<boolean>
   adjustWallet(clientId: bigint, amountPaise: number, note: string, adminId: bigint): Promise<number | null>
 }
+
+// A saved bill, for sending it to the customer on WhatsApp. mode: 1/2 sale, 4 refund, 5 cancelled.
+export type BillSummary = { billNo: number; amount: number; mode: number; customerId: bigint | null; customerName: string | null; customerMobile: string | null }
+
+// Templates with this category are the bill message sent from Billing, not campaign templates.
+export const BILL_TEMPLATE_CATEGORY = 'bill'
 
 export type { Quote }

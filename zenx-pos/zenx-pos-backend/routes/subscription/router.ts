@@ -4,6 +4,7 @@ import { ApiError, type AuthService } from '../auth/service.ts'
 import type { SubscriptionService } from './service.ts'
 import type { PlanService } from '../plans/service.ts'
 import type { Account } from '../../models/auth/contracts.ts'
+import { planPrice } from '../../models/plans/contracts.ts'
 
 const wrap = (handler: RequestHandler): RequestHandler => (request, response, next) => { Promise.resolve(handler(request, response, next)).catch(next) }
 const account = (response: Response) => (response.locals as AuthenticatedLocals).account
@@ -25,7 +26,10 @@ export function createSubscriptionRouter(auth: AuthService, service: Subscriptio
     const extras = addOns ? await addOns(current).catch(() => null) : null
     if (!plans) return { ...details, addOns: extras }
     const overview = await plans.overview(current)
-    return { ...details, subscriptionPlan: overview.plan, plans: overview.plans, planDisplay: overview.display, planRequest: overview.request, canRequestPlan: overview.canRequest, addOns: extras }
+    // What the store's plan costs now (super admin's offer price × 12 + the store's GST);
+    // renewals and upgrades charge this. Null when prices are hidden or there is no plan.
+    const price = overview.plan?.offerPrice != null ? planPrice(overview.plan.offerPrice, Number(details.plan.gstPercent) || 0) : null
+    return { ...details, subscriptionPlan: overview.plan, planPrice: price, plans: overview.plans, planDisplay: overview.display, planRequest: overview.request, canRequestPlan: overview.canRequest, addOns: extras }
   }
   router.get('/subscription/details', guard, wrap(async (_request, response) => { response.json({ success: true, message: 'Subscription details fetched.', data: await withPlans(account(response)) }) }))
   router.get('/subscription/invoices/:id/pdf', guard, wrap(async (request, response) => {
