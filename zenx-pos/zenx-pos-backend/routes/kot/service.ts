@@ -48,6 +48,9 @@ const result = (v: string) => {
     missing: [404, "Reservation not found."],
     occupied: [409, "Table is already occupied."],
     product_missing: [422, "Invalid product or variant."],
+    customer_missing: [422, "Select an active customer."],
+    customer_assigned: [409, "The table customer changed. Reload the table order."],
+    reservation_customer: [409, "The reservation customer cannot be removed from billing."],
     waiter_missing: [422, "Select an active waiter."],
     session_missing: [404, "Table session not found."],
     same: [400, "Source and destination tables cannot be the same."],
@@ -497,6 +500,26 @@ export class KotService {
     if (!parsed.success) throw new ApiError(422, "Invalid waiter assignment.");
     if (!this.s.assignWaiter) throw new ApiError(501, "Waiter assignment is unavailable.");
     result(await this.s.assignWaiter(a, BigInt(parsed.data.tableSessionId), BigInt(parsed.data.waiterId)));
+  }
+  async assignCustomer(a: Account, b: unknown) {
+    await this.auth(a, "edit", "salesbilling");
+    const parsed = z.object({ tableSessionId: id, customerId: id.nullable(), previousCustomerId: id.optional() }).safeParse(b);
+    if (!parsed.success || (parsed.data.customerId === null && parsed.data.previousCustomerId === undefined)) {
+      throw new ApiError(422, "Invalid customer assignment.");
+    }
+    if (!this.s.assignCustomer) throw new ApiError(501, "Customer assignment is unavailable.");
+    const { tableSessionId, customerId, previousCustomerId } = parsed.data;
+    const assignment = await this.s.assignCustomer(
+      a,
+      BigInt(tableSessionId),
+      customerId === null ? null : BigInt(customerId),
+      previousCustomerId === undefined ? undefined : BigInt(previousCustomerId),
+    );
+    if (typeof assignment === "string") {
+      result(assignment);
+      throw new ApiError(500, "Could not assign customer.");
+    }
+    return assignment;
   }
   async session(a: Account, b: unknown) {
     await this.auth(a, "view");

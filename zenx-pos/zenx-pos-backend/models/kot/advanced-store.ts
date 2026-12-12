@@ -1,4 +1,5 @@
 import { lockDining } from "./dining-lock.ts";
+import { groupTaxBreakup } from "../billing/tax-summary.ts";
 import { defaultDiningPolicy } from "./dining-policy.ts";
 import { Prisma, type KotTempTran, type PrismaClient } from "@prisma/client";
 import type { Account } from "../auth/contracts.ts";
@@ -40,6 +41,23 @@ const asDate = (v: unknown) => {
   return zonedTime(y!, m!, d!);
 };
 const range = (d: Date) => businessDayRange(d);
+
+type KotTaxLine = Record<
+  "price" | "qty" | "discount_amount" | "gst_percentage" | "gst_amount",
+  Prisma.Decimal | number | null
+>;
+
+function kotTaxBreakup(lines: KotTaxLine[], exclusive: boolean) {
+  return groupTaxBreakup(lines.map(line => {
+    const net = Number(line.price) * Number(line.qty) - Number(line.discount_amount ?? 0);
+    const gst = Number(line.gst_amount ?? 0);
+    return {
+      tax_percentage: line.gst_percentage ?? 0,
+      amount: gst,
+      tax_amount: net - (exclusive ? 0 : gst),
+    };
+  }).filter(row => row.tax_amount || row.amount));
+}
 import { findActiveWaiter } from "./waiter.ts";
 
 const dayCloseBlocked = new Set<AdvancedKotOperation>([
@@ -713,7 +731,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             now,
           ),
         });
-        return { id: master.id, billNumber: billNo, billDate: now, total };
+        return { id: master.id, billNumber: billNo, billDate: now, total,
+          taxBreakup: kotTaxBreakup(billedRows, settings?.exclusive_gst_billing === 1),
+        };
       },
       { isolationLevel: "Serializable" },
     );
@@ -998,7 +1018,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               client_id: c,
               id: { in: rows.map((row) => row.product_id) },
             },
-            select: { id: true, product_full_name: true, dietary_type: true },
+            select: { id: true, product_full_name: true, dietary_type: true, category_id: true },
           }),
           this.p.productVariants.findMany({
             where: {
@@ -1020,6 +1040,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             ...row,
             productName:
               productById.get(row.product_id)?.product_full_name ?? null,
+            categoryId: Number(productById.get(row.product_id)?.category_id ?? 0) || null,
             dietaryType:
               productById.get(row.product_id)?.dietary_type ?? "not_applicable",
             packSize: variantById.get(row.variant_id)?.pack_size ?? null,
@@ -1827,7 +1848,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             ],
           );
         if (!master) throw new Error("KOT bill not found.");
-        return { master, lines, payments, settings, descriptions };
+        return { master, lines, payments, settings, descriptions,
+          taxBreakup: kotTaxBreakup(lines, settings?.exclusive_gst_billing === 1),
+        };
       }
     }
   }

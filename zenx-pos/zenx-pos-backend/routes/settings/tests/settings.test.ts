@@ -27,7 +27,12 @@ test('KOT settings support transactional descriptions and legacy extra fields',(
 test('KOT format is saved independently and is available to KOT viewers', () => api(async (base, token, store, auth) => {
   store.hardware = { ...store.hardware, kotPrinterPath: '1234:5678' };
   const read = async () => (await (await get(base, 'getKotPrintSettings', token)).json()).data;
-  assert.deepEqual(await read(), { kotFormatNumber: 'KOT002', kotPrinterPath: '1234:5678' });
+  assert.deepEqual(await read(), { kotFormatNumber: 'KOT002', kotPrinterRouting: 'separate', kotPrinterPath: '1234:5678' });
+  assert.equal((await post(base, 'addHardwareSettings', token, { kotPrinterRouting: 'shared' })).status, 422);
+  assert.equal((await post(base, 'addHardwareSettings', token, { kotPrinterRouting: 'shared', printerPath: 'USB1', billItemGrouping: 'category' })).status, 200);
+  assert.equal(store.savedHardware?.billItemGrouping, 'category');
+  store.hardware = store.savedHardware!;
+  assert.deepEqual(await read(), { kotFormatNumber: 'KOT002', kotPrinterRouting: 'shared', kotPrinterPath: 'USB1' });
   assert.equal((await post(base, 'updateKotFormat', token, { kotFormatNumber: 'BF012' })).status, 422);
   assert.equal((await post(base, 'updateKotFormat', token, { kotFormatNumber: 'KOT001' })).status, 200);
   assert.equal((await read()).kotFormatNumber, 'KOT001');

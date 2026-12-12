@@ -749,6 +749,8 @@ model HardwareSettings {
   weighing_parity String @default("none") @db.VarChar(10)
   cash_drawer_pin Int @default(0) @db.TinyInt
   open_drawer_after_sale Int @default(1) @db.TinyInt
+  kot_printer_routing String? @db.VarChar(16)
+  bill_item_grouping String? @db.VarChar(16)
   @@map("hardware_settings")
 }
 

@@ -3,6 +3,8 @@ import type { Account } from '../auth/contracts.ts';
 export type DescriptionInput = { id: bigint | null; description: string };
 export type HardwareInput = {
   printerPath: string | null; networkPath: string | null; kotPrinterPath: string | null;
+  kotPrinterRouting?: "off" | "shared" | "separate" | "category";
+  billItemGrouping?: "normal" | "category";
   barcodePath: string | null; barcodePrinterName: string | null; barcodePort: string | null;
   weighingMachineBrand: string | null; weighingMachinePort: string | null;
   printMode?: 'escpos' | 'image'; paperWidth?: 58 | 80;

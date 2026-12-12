@@ -1020,7 +1020,9 @@
       "native": "TinyInt",
       "nullable": false,
       "attributes": ["@default(1)"]
-    }
+    },
+    { "name": "kot_printer_routing", "type": "String", "native": "VarChar(16)", "nullable": true },
+    { "name": "bill_item_grouping", "type": "String", "native": "VarChar(16)", "nullable": true }
   ],
   "transfer_in_tran": [{"name": "sale_price", "type": "Decimal", "native": "Decimal(15, 3)", "nullable": true}],
   "transfer_out_tran": [{"name": "sale_price", "type": "Decimal", "native": "Decimal(15, 3)", "nullable": true}],

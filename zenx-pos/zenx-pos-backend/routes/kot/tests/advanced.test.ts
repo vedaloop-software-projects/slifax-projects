@@ -560,6 +560,9 @@ test('checkout saves both KOT rounds as one paid bill and leaves table release t
     tableSessionId: 1, totalAmount: 183.75, payment: [{ paymentModeId: 1, amount: 100 }, { paymentModeId: 2, amount: 83.75 }],
   });
   assert.equal((result as { billNumber: string }).billNumber, '9');
+  assert.deepEqual((result as { taxBreakup: unknown }).taxBreakup, [
+    { taxPercentage: 5, taxableAmount: 175, gstAmount: 8.75 },
+  ]);
   assert.equal(header?.table_session_id, 1n);
   assert.equal(header?.customer_id, 12n);
   assert.equal(header?.waiter_id, 10n);
