@@ -5,3 +5,29 @@ async function api(fn:(base:string,token:string,s:S,a:A)=>Promise<void>){const a
 const post=(b:string,p:string,t:string,v:unknown)=>fetch(`${b}/${p}`,{method:'POST',headers:{Authorization:`Bearer ${t}`,'Content-Type':'application/json'},body:JSON.stringify(v)}),input={couponName:'Festival',couponCode:'FEST10',minAmount:100,discountPercentage:10,discountValue:null,fromDate:'01-10-2026',toDate:'31-10-2026',couponUsageTypeId:2,validationMode:1,lockDays:null,status:1};
 test('coupon create and update validate exclusive discounts, dates, parents and grants',()=>api(async(b,t,s,a)=>{assert.equal((await post(b,'addCoupon',t,input)).status,200);assert.equal(s.saved?.lockDays,0);assert.equal((await post(b,'addCoupon',t,{...input,discountValue:5})).status,422);assert.equal((await post(b,'addCoupon',t,{...input,toDate:'30-09-2026'})).status,422);s.result='usage_type_missing';assert.equal((await post(b,'updateCoupon',t,{id:5,...input})).status,422);a.permissions[0]!.add=0;assert.equal((await post(b,'addCoupon',t,input)).status,403)}));
 test('coupon list, detail and usage types preserve bounded tenant contracts',()=>api(async(b,t,s)=>{let response=await post(b,'getCoupons',t,{page:null,status:null,searchStr:null,fromDate:null,toDate:null}),body=await response.json()as any;assert.equal(body.data.pagination.perPage,25);assert.equal(body.data.coupons[0].fromDate,'01-10-2026');response=await post(b,'getCouponById',t,{id:5});assert.equal((await response.json()as any).data.couponUsageTypeId,2);response=await fetch(`${b}/getCouponUsageTypes`,{headers:{Authorization:`Bearer ${t}`}});assert.equal((await response.json()as any).data[0].couponUsageType,'Once');s.result='missing';assert.equal((await post(b,'getCouponById',t,{id:5})).status,404)}));
+
+test('coupon add and edit accept customer eligibility and default existing coupons to all customers', () => api(async (b, t, s) => {
+  const selected = { mode: 'selected', customerIds: [30, 32] };
+  assert.equal((await post(b, 'addCoupon', t, { ...input, eligibility: selected })).status, 200);
+  assert.deepEqual(s.saved?.eligibility, selected);
+
+  const segments = { mode: 'segments', customerTypes: [1, 2] };
+  assert.equal((await post(b, 'updateCoupon', t, { ...input, id: 5, eligibility: segments })).status, 200);
+  assert.deepEqual(s.saved?.eligibility, segments);
+
+  for (const eligibility of [
+    { mode: 'selected', customerIds: [] },
+    { mode: 'segments', customerTypes: [] },
+    { mode: 'segments', customerTypes: [3] },
+    { mode: 'all', customerIds: [30] },
+  ]) {
+    assert.equal((await post(b, 'addCoupon', t, { ...input, eligibility })).status, 422);
+  }
+  s.result = 'invalid_customers';
+  assert.equal((await post(b, 'addCoupon', t, { ...input, eligibility: selected })).status, 422);
+  s.result = 'saved';
+  const response = await post(b, 'getCouponById', t, { id: 5 });
+  assert.deepEqual((await response.json() as any).data.eligibility, { mode: 'all' });
+  assert.equal((await post(b, 'updateCoupon', t, { ...input, id: 5, eligibility: { mode: 'all' } })).status, 200);
+  assert.deepEqual(s.saved?.eligibility, { mode: 'all' });
+}));

@@ -16,7 +16,41 @@ test('group discount mutations require server grants', async () => { const permi
 const itemRow: ItemDiscountRow = { id: 10n, productId: 2n, variantId: 3n, productCode: 'P1', productShortName: 'Tea', productFullName: 'Tea Pack', packSize: '1 kg', mrp: 120, salePrice: 100, purchaseQty: 2, freeProductId: 4n, freeVariantId: 5n, freeProductCode: 'P2', freeProductShortName: 'Cup', freeProductFullName: 'Tea Cup', freePackSize: '1 pc', freeMrp: 20, freeSalePrice: 15, freeQty: 1, discountPercentage: 0, discountValue: 0, fromDate: row.fromDate, toDate: row.toDate, status: 1 }
 class ItemStore extends Store { item?: ItemDiscountInput; itemFilter?: ItemListFilter; override async createItem(_a: Account, value: ItemDiscountInput) { this.item = value; return this.result } override async updateItem(_a: Account, _id: bigint, value: ItemDiscountInput) { this.item = value; return this.result } override async getItem() { return this.result === 'missing' ? null : itemRow } override async searchItems() { return this.result === 'missing' ? [] : [itemRow] } override async listItems(_id: bigint, filter: ItemListFilter) { this.itemFilter = filter; return { rows: [itemRow], total: 1 } } }
 const itemInput = { productId: 2, variantId: 3, purchaseQty: 2, freeProductId: 4, freeVariantId: 5, freeQty: 1, discountPercentage: 0, discountValue: 0, fromDate: '01-10-2026', toDate: '31-10-2026', status: 1 }
-test('item discounts enforce one offer and preserve product relationships', async () => { const store = new ItemStore(), service = new DiscountService(store, new Permissions()); await service.addItem(account, itemInput); assert.equal(store.item?.freeVariantId, 5n); await assert.rejects(() => service.addItem(account, { ...itemInput, discountPercentage: 10 }), (error: ApiError) => error.status === 422); await assert.rejects(() => service.addItem(account, { ...itemInput, freeProductId: 0, freeVariantId: 0 }), (error: ApiError) => error.status === 422); store.result = 'discount_too_high'; await assert.rejects(() => service.editItem(account, { id: 10, ...itemInput }), (error: ApiError) => error.status === 422) })
+test('item discounts enforce one offer and preserve product relationships', async () => { const store = new ItemStore(), service = new DiscountService(store, new Permissions()); await service.addItem(account, itemInput); assert.equal(store.item?.freeVariantId, 5n); await assert.rejects(() => service.addItem(account, { ...itemInput, discountPercentage: 10, discountValue: 5 }), (error: ApiError) => error.status === 422); await assert.rejects(() => service.addItem(account, { ...itemInput, freeProductId: 0, freeVariantId: 0 }), (error: ApiError) => error.status === 422); store.result = 'discount_too_high'; await assert.rejects(() => service.editItem(account, { id: 10, ...itemInput }), (error: ApiError) => error.status === 422) })
+
+test('percentage and flat item offers save on the same day using either legacy null or zero free-item IDs', async () => {
+  const store = new ItemStore()
+  const service = new DiscountService(store, new Permissions())
+  const offer = { ...itemInput, toDate: itemInput.fromDate, freeQty: 0 }
+  await service.addItem(account, { ...offer, discountPercentage: 12.5, freeProductId: null, freeVariantId: null })
+  assert.equal(store.item?.discountPercentage, 12.5)
+  assert.equal(store.item?.discountValue, 0)
+  assert.equal(store.item?.freeProductId, 0n)
+  assert.equal(store.item?.freeVariantId, 0n)
+  assert.deepEqual(store.item?.fromDate, store.item?.toDate)
+
+  await service.editItem(account, { ...offer, id: 10, discountValue: 25, freeProductId: 0, freeVariantId: 0 })
+  assert.equal(store.item?.discountValue, 25)
+  assert.equal(store.item?.discountPercentage, 0)
+  assert.equal(store.item?.freeQty, 0)
+  await assert.rejects(() => service.addItem(account, { ...itemInput, freeProductId: null, freeVariantId: null }),
+    /Reward product and variant are required/)
+})
+
+test('reward percentage and flat offers retain the selected reward variant and quantity', async () => {
+  const store = new ItemStore()
+  const service = new DiscountService(store, new Permissions())
+  await service.addItem(account, { ...itemInput, discountPercentage: 10 })
+  assert.equal(store.item?.discountPercentage, 10)
+  assert.equal(store.item?.freeVariantId, 5n)
+  assert.equal(store.item?.freeQty, 1)
+  await service.editItem(account, { ...itemInput, id: 10, discountValue: 25, freeQty: 2 })
+  assert.equal(store.item?.discountValue, 25)
+  assert.equal(store.item?.discountPercentage, 0)
+  assert.equal(store.item?.freeQty, 2)
+  await assert.rejects(service.addItem(account, { ...itemInput, discountValue: 10, freeProductId: null }),
+    /Reward product and variant are required/)
+})
 test('item discount search, detail and lists serialize IDs and remain bounded', async () => { const store = new ItemStore(), service = new DiscountService(store, new Permissions(), 10); assert.equal((await service.oneItem(account, { id: 10 })).freeVariantId, 5); assert.equal((await service.searchItems(account, { productId: 2, variantId: 3 }))[0]?.productCode, 'P1'); const result = await service.items(account, { page: null, status: null, searchStr: null }); assert.equal(result.pagination.perPage, 10); assert.equal(store.itemFilter?.pageSize, 10); store.result = 'missing'; await assert.rejects(() => service.searchItems(account, { productId: 2, variantId: 3 }), (error: ApiError) => error.status === 404) })
 
 const purchaseRow: PurchaseDiscountRow = { id: 20n, productId: 2n, variantId: 3n, productCode: 'P1', productShortName: 'Tea', productFullName: 'Tea Pack', packSize: '1 kg', mrp: 120, salePrice: 100, fromDate: row.fromDate, toDate: row.toDate, status: 1, discounts: [{ id: 21n, purchaseQty: 2, salePrice: 90 }] }

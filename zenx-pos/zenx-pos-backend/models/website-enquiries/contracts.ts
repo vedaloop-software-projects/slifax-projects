@@ -1,5 +1,6 @@
 export type EnquiryType = 'quote' | 'contact'
-export type EnquiryPlan = 'Standard' | 'Premium' | 'Help me choose'
+// 'Help me choose', or the name of a plan on sale (plans are managed in super admin).
+export type EnquiryPlan = string
 export type EnquiryStatus = 'new' | 'in_progress' | 'closed'
 
 export type WebsiteEnquiryInput = {

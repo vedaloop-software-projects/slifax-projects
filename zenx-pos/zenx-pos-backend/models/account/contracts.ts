@@ -22,6 +22,7 @@ export type AuditPage = { rows: AuditReport[]; total: number }
 export type ProfileUpdate = {
   mobile: string
   email: string
+  complimentaryPin?: string
   businessName: string
   businessTypeId: number
   contactPerson: string

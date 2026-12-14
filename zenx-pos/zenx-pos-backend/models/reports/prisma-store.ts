@@ -14,7 +14,7 @@ export class PrismaReportStore implements ReportStore {
   private readonly prisma: PrismaClient
   constructor(prisma: PrismaClient) { this.prisma = prisma }
 
-  async dashboard(clientId: bigint, now: Date): Promise<DashboardData> {
+  async dashboard(clientId: bigint, now: Date, restaurant = false): Promise<DashboardData> {
     // Days follow the tenant's timezone; the container clock runs on UTC.
     const today = zonedParts(now), year = Number(today.year), month = Number(today.month), day = Number(today.day)
     const startToday = zonedTime(year, month, day), endToday = new Date(zonedTime(year, month, day + 1).getTime() - 1)
@@ -26,11 +26,15 @@ export class PrismaReportStore implements ReportStore {
     // match the SELECT expression to it and rejects the query.
     const dbZone = process.env.DB_TIMEZONE ?? '+05:30', tenantZone = zoneOffsetText(now)
     type SeriesRow = { period_type: string; period_key: string; total: Prisma.Decimal | number }
+    const salesSource = restaurant
+      ? Prisma.sql`SELECT bill_date, grand_total AS net_amount FROM kot_bill_mast WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
+          UNION ALL SELECT bill_date, grand_total FROM kot_prev_bill_mast WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}`
+      : Prisma.sql`SELECT bill_date, net_amount FROM bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
+          UNION ALL SELECT bill_date, net_amount FROM prev_bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}`
     const seriesPromise = this.prisma.$queryRaw<SeriesRow[]>(Prisma.sql`
       WITH sales AS (
-        SELECT bill_date, CONVERT_TZ(bill_date, ${dbZone}, ${tenantZone}) AS local_date, net_amount FROM bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
-        UNION ALL
-        SELECT bill_date, CONVERT_TZ(bill_date, ${dbZone}, ${tenantZone}), net_amount FROM prev_bill_master WHERE client_id = ${clientId} AND bill_mode = 1 AND bill_date >= ${historyStart}
+        SELECT bill_date, CONVERT_TZ(bill_date, ${dbZone}, ${tenantZone}) AS local_date, net_amount
+        FROM (${salesSource}) AS bills
       )
       SELECT 'weekly' AS period_type, DATE_FORMAT(local_date, '%Y-%m-%d') AS period_key, SUM(net_amount) AS total FROM sales WHERE bill_date >= ${weekStart} GROUP BY DATE_FORMAT(local_date, '%Y-%m-%d')
       UNION ALL
@@ -76,6 +80,22 @@ export class PrismaReportStore implements ReportStore {
     const totalIncome = expenseRows.filter((row) => row.expense_type === 1).reduce((sum, row) => sum + Number(row.amount), 0), totalExpense = expenseRows.filter((row) => row.expense_type === 2).reduce((sum, row) => sum + Number(row.amount), 0)
     const seriesMap = new Map(series.map((row) => [`${row.period_type}:${row.period_key}`, Number(row.total)]))
     const weekDays = Array.from({ length: 7 }, (_, index) => new Date(Date.UTC(year, month - 1, day - 6 + index))), months = Array.from({ length: 12 }, (_, index) => index), years = Array.from({ length: 4 }, (_, index) => year - 3 + index)
+    let restaurantFields: Partial<DashboardData> = {}
+    if (restaurant) {
+      const { paymentSummary, ...orders } = await this.restaurantDashboard(clientId, startToday, endToday)
+      const sales = orders.dineIn.amount + orders.takeAway.amount
+      const yesterdayKey = new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10)
+      const previousSales = seriesMap.get(`weekly:${yesterdayKey}`) ?? 0
+      restaurantFields = {
+        restaurant: orders,
+        totalSales: sales,
+        yesterdaySales: previousSales,
+        salesPercentage: previousSales ? Math.round((sales - previousSales) * 10_000 / previousSales) / 100 : 0,
+        totalBills: orders.dineIn.count + orders.takeAway.count,
+        paymentSummary,
+        collectionSummary: { sales, income: totalIncome, expenses: totalExpense, netProfit: sales + totalIncome - totalExpense },
+      }
+    }
     return {
       totalSales, yesterdaySales, salesPercentage: yesterdaySales ? Math.round((totalSales - yesterdaySales) * 10_000 / yesterdaySales) / 100 : 0, totalBills: currentSales.length + archivedSales.length,
       paymentSummary: [...paymentTotals].map(([paymentModeId, amount]) => ({ paymentModeId: safe(paymentModeId), paymentMode: modeNames.get(paymentModeId) ?? 'Unknown', amount })),
@@ -86,6 +106,100 @@ export class PrismaReportStore implements ReportStore {
         yearly: years.map((year) => ({ label: String(year), value: seriesMap.get(`yearly:${year}`) ?? 0 })),
       },
       recentOrders: recent.map((bill) => ({ id: `${bill.bill_date.toISOString()}-${bill.bill_num}-${bill.id}`, bill: String(bill.bill_num), qty: quantities.get(key(bill.bill_num, bill.bill_date)) ?? 0, amount: Number(bill.net_amount), payment: [...(paymentsByBill.get(key(bill.bill_num, bill.bill_date)) ?? [])].join(', ') || 'Unpaid', name: bill.customer_id ? customerNames.get(bill.customer_id) ?? 'Customer' : 'Walk-in Customer', type: bill.bill_mode === 4 ? 'Refund' : 'Sale', date: bill.bill_date.toISOString() })),
+      ...restaurantFields,
+    }
+  }
+
+  private async restaurantDashboard(clientId: bigint, start: Date, end: Date) {
+    const billGroups = {
+      by: ['bill_type'],
+      where: { client_id: clientId, bill_date: { gte: start, lte: end }, bill_mode: 1 },
+      _count: { _all: true },
+      _sum: { grand_total: true },
+    } satisfies Prisma.KotBillMastGroupByArgs
+    const recentBills = {
+      where: { client_id: clientId, bill_date: billGroups.where.bill_date, bill_mode: { in: [1, 5] } },
+      orderBy: [{ bill_date: 'desc' as const }, { id: 'desc' as const }],
+      take: 10,
+      select: { id: true, bill_no: true, bill_date: true, bill_type: true, grand_total: true, bill_mode: true },
+    } satisfies Prisma.KotBillMastFindManyArgs
+    type OpenOrder = { id: bigint; date: Date | null; amount: Prisma.Decimal }
+    type Collection = { paymentModeId: bigint; paymentMode: string | null; amount: Prisma.Decimal }
+    const [current, archived, dineInOpen, takeAwayOpen, currentRecent, archivedRecent, collections] = await this.prisma.$transaction([
+      this.prisma.kotBillMast.groupBy(billGroups),
+      this.prisma.kotPrevBillMast.groupBy(billGroups),
+      this.prisma.$queryRaw<OpenOrder[]>`
+        SELECT s.id, MAX(COALESCE(k.created_at, s.checkin_time)) AS date, SUM(l.amount) AS amount
+        FROM table_sessions s
+        JOIN kot_mast k ON k.table_session_id = s.id AND k.client_id = s.client_id
+        JOIN kot_tran l ON l.kot_id = k.id AND l.client_id = s.client_id
+        WHERE s.client_id = ${clientId} AND s.session_status = 1 AND s.checkout_time IS NULL
+          AND k.kot_status <> 5 AND l.item_status <> 5
+        GROUP BY s.id
+      `,
+      this.prisma.$queryRaw<OpenOrder[]>`
+        SELECT user_id AS id, MAX(COALESCE(updated_at, created_at)) AS date, SUM(amount - discount_amount) AS amount
+        FROM kot_temp_tran
+        WHERE client_id = ${clientId} AND table_session_id IS NULL
+        GROUP BY user_id
+      `,
+      this.prisma.kotBillMast.findMany(recentBills),
+      this.prisma.kotPrevBillMast.findMany(recentBills),
+      this.prisma.$queryRaw<Collection[]>`
+        SELECT p.payment_mode_id AS paymentModeId, m.payment_mode AS paymentMode,
+          SUM(CASE WHEN p.tendered_change = 2 THEN -p.amount ELSE p.amount END) AS amount
+        FROM kot_bill_payments p
+        LEFT JOIN payment_modes m ON m.id = p.payment_mode_id AND m.client_id = p.client_id
+        WHERE p.client_id = ${clientId} AND p.bill_date BETWEEN ${start} AND ${end}
+          AND (
+            EXISTS (SELECT 1 FROM kot_bill_mast b
+              WHERE b.client_id = p.client_id AND b.bill_no = p.bill_no AND b.bill_date = p.bill_date AND b.bill_mode = 1)
+            OR EXISTS (SELECT 1 FROM kot_prev_bill_mast b
+              WHERE b.client_id = p.client_id AND b.bill_no = p.bill_no AND b.bill_date = p.bill_date AND b.bill_mode = 1)
+          )
+        GROUP BY p.payment_mode_id, m.payment_mode
+      `,
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+    const dineIn = { count: 0, amount: 0 }
+    const takeAway = { count: 0, amount: 0 }
+    for (const group of [...current, ...archived]) {
+      const totals = group.bill_type === 2 ? takeAway : dineIn
+      totals.count += group._count._all
+      totals.amount += Number(group._sum.grand_total ?? 0)
+    }
+    const openOrders = (orders: OpenOrder[], label: string) => orders.map(order => ({
+      id: `${label}-${order.id}`,
+      reference: String(order.id),
+      name: label,
+      date: order.date?.toISOString() ?? '',
+      amount: Number(order.amount),
+      status: 'Active' as const,
+    }))
+    const billedOrders = (bills: typeof currentRecent, source: string) => bills.map(bill => ({
+      id: `${source}-${bill.id}`,
+      reference: bill.bill_no,
+      name: bill.bill_type === 2 ? 'Take Away' : 'Dine In',
+      date: bill.bill_date.toISOString(),
+      amount: Number(bill.grand_total),
+      status: bill.bill_mode === 5 ? 'Cancelled' as const : 'Completed' as const,
+    }))
+    const activeOrders = [...openOrders(dineInOpen, 'Dine In'), ...openOrders(takeAwayOpen, 'Take Away')]
+    return {
+      paymentSummary: collections.map(row => ({
+        paymentModeId: safe(row.paymentModeId),
+        paymentMode: row.paymentMode ?? 'Unknown',
+        amount: Number(row.amount),
+      })),
+      dineIn,
+      takeAway,
+      active: {
+        dineInCount: dineInOpen.length,
+        takeAwayCount: takeAwayOpen.length,
+        amount: activeOrders.reduce((total, order) => total + order.amount, 0),
+      },
+      recentOrders: [...activeOrders, ...billedOrders(currentRecent, 'current'), ...billedOrders(archivedRecent, 'archived')]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 10),
     }
   }
 
@@ -190,12 +304,18 @@ export class PrismaReportStore implements ReportStore {
   }
 
 
+  async variantNames(clientId: bigint, variantIds: bigint[]) {
+    if (!variantIds.length) return new Map<string, string>()
+    const rows = await this.prisma.productVariants.findMany({ where: { client_id: clientId, id: { in: variantIds } }, select: { id: true, pack_size: true } })
+    return new Map(rows.map(row => [String(row.id), row.pack_size]))
+  }
+
   async salesOptions(clientId: bigint) {
     const [categories, subCategories, brands, taxes] = await Promise.all([
-      this.prisma.categories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { category_name: 'asc' } }),
-      this.prisma.subCategories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { sub_category_name: 'asc' } }),
-      this.prisma.brands.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { brand_name: 'asc' } }),
-      this.prisma.taxes.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { tax_percent: 'asc' } }),
+      this.prisma.categories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { category_name: 'asc' }, select: { id: true, category_name: true } }),
+      this.prisma.subCategories.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { sub_category_name: 'asc' }, select: { id: true, sub_category_name: true, category_id: true } }),
+      this.prisma.brands.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { brand_name: 'asc' }, select: { id: true, brand_name: true } }),
+      this.prisma.taxes.findMany({ where: { client_id: clientId, status: 1, trash: 0 }, orderBy: { tax_percent: 'asc' }, select: { tax_name: true, tax_percent: true } }),
     ])
     return {
       categories: categories.map((row) => ({ label: row.category_name, value: safe(row.id) })),
@@ -370,32 +490,37 @@ export class PrismaReportStore implements ReportStore {
       ...(filters.brandId ? { brand_id: filters.brandId } : {}),
       ...scope.productWhere,
       ...(filters.itemName ? { product_full_name: { contains: filters.itemName } } : {}),
-    } })
+    }, select: { id: true, product_code: true, product_full_name: true, category_id: true, sub_category_id: true, brand_id: true } })
     if (!products.length) return { variants: [], movements: [], truncated: false }
     const productIds = products.map(row => row.id)
     const lineWhere = { client_id: clientId, product_id: { in: productIds }, ...scope.variantWhere, ...(filters.variantId ? { variant_id: filters.variantId } : {}) }
-    const [variants, categories, subCategories, brands, inMasters, outMasters, adjustMasters, saleMasters, prevSaleMasters, kotMasters] = await Promise.all([
-      this.prisma.productVariants.findMany({ where: { ...lineWhere, trash: 0 } }),
-      this.prisma.categories.findMany({ where: { client_id: clientId } }),
-      this.prisma.subCategories.findMany({ where: { client_id: clientId } }),
-      this.prisma.brands.findMany({ where: { client_id: clientId } }),
+    const [variants, categories, subCategories, brands, inMasters, outMasters, adjustMasters, saleMasters, prevSaleMasters, kotMasters, grnMasters, returnMasters] = await Promise.all([
+      this.prisma.productVariants.findMany({ where: { ...lineWhere, trash: 0 }, select: { id: true, product_id: true, variant_code: true, variant_qty: true } }),
+      this.prisma.categories.findMany({ where: { client_id: clientId }, select: { id: true, category_name: true } }),
+      this.prisma.subCategories.findMany({ where: { client_id: clientId }, select: { id: true, sub_category_name: true } }),
+      this.prisma.brands.findMany({ where: { client_id: clientId }, select: { id: true, brand_name: true } }),
       this.prisma.transferInMast.findMany({ where: { client_id: clientId, status: 1, transfer_in_date: { gte: filters.fromDay } }, select: { id: true, transfer_in_date: true } }),
       this.prisma.transferOutMast.findMany({ where: { client_id: clientId, status: 1, transfer_out_date: { gte: filters.fromDay } }, select: { id: true, transfer_out_date: true } }),
       this.prisma.stockAdjustmentsMast.findMany({ where: { client_id: clientId, status: 1, stock_adjustment_date: { gte: filters.fromDay } }, select: { id: true, stock_adjustment_date: true, stock_type: true } }),
       this.prisma.billMaster.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from }, bill_mode: { in: [1, 4] } }, select: { bill_num: true, bill_date: true, bill_mode: true } }),
       this.prisma.prevBillMaster.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from }, bill_mode: { in: [1, 4] } }, select: { bill_num: true, bill_date: true, bill_mode: true } }),
       this.prisma.kotBillMast.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from }, bill_mode: { not: 5 } }, select: { bill_no: true } }),
+      // Purchase: posted GRNs bring stock in; posted returns take it out (cancelled ones reversed both).
+      this.prisma.grns.findMany({ where: { client_id: clientId, status: 'posted', grn_date: { gte: filters.fromDay } }, select: { id: true, grn_date: true } }),
+      this.prisma.purchaseReturns.findMany({ where: { client_id: clientId, status: { in: ['pending_debit_note', 'completed'] }, prn_date: { gte: filters.fromDay } }, select: { id: true, prn_date: true } }),
     ])
     const take = limit + 1
-    const [inLines, outLines, adjustLines, saleLines, prevSaleLines, kotLines] = await Promise.all([
+    const [inLines, outLines, adjustLines, saleLines, prevSaleLines, kotLines, grnLines, returnLines] = await Promise.all([
       inMasters.length ? this.prisma.transferInTran.findMany({ where: { ...lineWhere, transfer_in_id: { in: inMasters.map(row => row.id) } }, select: { transfer_in_id: true, variant_id: true, qty: true, free_qty: true }, take }) : [],
       outMasters.length ? this.prisma.transferOutTran.findMany({ where: { ...lineWhere, transfer_out_id: { in: outMasters.map(row => row.id) } }, select: { transfer_out_id: true, variant_id: true, qty: true }, take }) : [],
       adjustMasters.length ? this.prisma.stockAdjustmentsTran.findMany({ where: { ...lineWhere, stock_adjustment_id: { in: adjustMasters.map(row => row.id) } }, select: { stock_adjustment_id: true, variant_id: true, qty: true }, take }) : [],
       this.prisma.billTran.findMany({ where: { ...lineWhere, bill_date: { gte: filters.from }, void_flag: 0 }, select: { bill_num: true, bill_date: true, variant_id: true, qty: true, bill_mode: true }, take }),
       this.prisma.prevBillTran.findMany({ where: { ...lineWhere, bill_date: { gte: filters.from }, void_flag: 0 }, select: { bill_num: true, bill_date: true, variant_id: true, qty: true, bill_mode: true }, take }),
       kotMasters.length ? this.prisma.kotBillTran.findMany({ where: { ...lineWhere, bill_no: { in: kotMasters.map(row => row.bill_no) }, bill_date: { gte: filters.from } }, select: { bill_date: true, variant_id: true, qty: true }, take }) : [],
+      grnMasters.length ? this.prisma.grnLines.findMany({ where: { ...lineWhere, grn_id: { in: grnMasters.map(row => row.id) } }, select: { grn_id: true, variant_id: true, accepted_qty: true, free_qty: true }, take }) : [],
+      returnMasters.length ? this.prisma.purchaseReturnLines.findMany({ where: { ...lineWhere, prn_id: { in: returnMasters.map(row => row.id) } }, select: { prn_id: true, variant_id: true, return_qty: true }, take }) : [],
     ])
-    const lineCount = inLines.length + outLines.length + adjustLines.length + saleLines.length + prevSaleLines.length + kotLines.length
+    const lineCount = inLines.length + outLines.length + adjustLines.length + saleLines.length + prevSaleLines.length + kotLines.length + grnLines.length + returnLines.length
     if (lineCount > limit) return { variants: [], movements: [], truncated: true }
     const calendar = (value: Date) => value.toISOString().slice(0, 10)
     const businessDay = (value: Date) => { const { year, month, day } = zonedParts(value); return `${year}-${month}-${day}` }
@@ -418,6 +543,12 @@ export class PrismaReportStore implements ReportStore {
       else movements.push({ variantId: line.variant_id, day, kind: line.bill_mode === 4 ? 'freeSales' : 'sales', qty })
     }
     for (const line of kotLines) movements.push({ variantId: line.variant_id, day: businessDay(line.bill_date), kind: 'sales', qty: Number(line.qty) })
+    const grnDates = new Map(grnMasters.map(row => [row.id, calendar(row.grn_date)])), returnDates = new Map(returnMasters.map(row => [row.id, calendar(row.prn_date)]))
+    for (const line of grnLines) {
+      const day = grnDates.get(line.grn_id); if (!day) continue
+      movements.push({ variantId: line.variant_id, day, kind: 'purchase', qty: Number(line.accepted_qty) }, { variantId: line.variant_id, day, kind: 'purchaseFree', qty: Number(line.free_qty) })
+    }
+    for (const line of returnLines) { const day = returnDates.get(line.prn_id); if (day) movements.push({ variantId: line.variant_id, day, kind: 'purchaseReturn', qty: Number(line.return_qty) }) }
     const productMap = new Map(products.map(row => [row.id, row]))
     const names = (rows: Array<{ id: bigint }>, field: string) => new Map(rows.map(row => [row.id, String((row as Record<string, unknown>)[field] ?? '')]))
     const categoryMap = names(categories, 'category_name'), subCategoryMap = names(subCategories, 'sub_category_name'), brandMap = names(brands, 'brand_name')

@@ -1,3 +1,4 @@
+import { createDiningSettingsRouter } from './routes/settings/dining-router.ts'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { loadConfig } from './models/system/config.ts'
@@ -64,6 +65,8 @@ import { createCouponRouter } from './routes/coupon/router.ts'
 import { PrismaKitStore } from './models/kit/prisma-store.ts'
 import { KitService } from './routes/kit/service.ts'
 import { createKitRouter } from './routes/kit/router.ts'
+import { createComplimentaryRouter } from './routes/complimentary/router.ts'
+import { createComboRouter } from './routes/combo/router.ts'
 import { PrismaStockAdjustmentStore } from './models/stock-adjustment/prisma-store.ts'
 import { StockAdjustmentService } from './routes/stock-adjustment/service.ts'
 import { createStockAdjustmentRouter } from './routes/stock-adjustment/router.ts'
@@ -132,6 +135,27 @@ import { WebsiteEnquiryService } from './routes/website-enquiries/service.ts'
 import { createWebsiteEnquiryRouter } from './routes/website-enquiries/router.ts'
 import { createWebsiteEnquiryAdminRouter } from './routes/admin/website-enquiries-router.ts'
 import { createSubscriptionRouter } from './routes/subscription/router.ts'
+import { createPlanAdminRouter, createPlanRouter } from './routes/plans/router.ts'
+import { PlanService } from './routes/plans/service.ts'
+import { PrismaPlanStore } from './models/plans/prisma-store.ts'
+import { PrismaPlanRequestStore } from './models/plans/request-store.ts'
+import { PurchaseMastersStore } from './models/purchase/masters-store.ts'
+import { PurchaseOrderStore } from './models/purchase/orders-store.ts'
+import { PurchaseReceiptStore } from './models/purchase/receipts-store.ts'
+import { PurchaseReturnStore } from './models/purchase/returns-store.ts'
+import { PurchasePaymentStore } from './models/purchase/payments-store.ts'
+import { PurchaseAccountsStore } from './models/purchase/accounts-store.ts'
+import { PurchaseReportStore } from './models/purchase/reports-store.ts'
+import { PurchaseService } from './routes/purchase/service.ts'
+import { createPurchaseRouter } from './routes/purchase/router.ts'
+import { PrismaAiCreditStore } from './models/ai/credits.ts'
+import { PrismaAiDataStore } from './models/ai/data-store.ts'
+import { AiService } from './routes/ai/service.ts'
+import { createAiRouter } from './routes/ai/router.ts'
+import { ClientAiAdminService, createClientAiAdminRouter } from './routes/ai/admin.ts'
+import { ClientPurchaseAdminService, createClientPurchaseAdminRouter } from './routes/access/client-admin.ts'
+import { Router } from 'express'
+import { adminOriginGuard } from './routes/admin/session.ts'
 import { SubscriptionService } from './routes/subscription/service.ts'
 import { PrismaSubscriptionStore } from './models/subscription/prisma-store.ts'
 import { SmtpInvoiceMailer } from './models/subscription/mailer.ts'
@@ -167,8 +191,9 @@ const passwordResetRequests = database ? new PasswordResetRequestService(new Pri
 const sessions = database ? new PrismaSessionStore(database.prisma) : undefined
 const platformSettings = database ? new PrismaPlatformSettingsStore(database.prisma) : undefined
 const registrations = database ? new PrismaRegistrationStore(database.prisma) : undefined
+const plans = database ? new PlanService(new PrismaPlanStore(database.prisma), { requests: new PrismaPlanRequestStore(database.prisma), display: async () => (await platformSettings!.list()).plan_price_display }) : undefined
 const websiteEnquiryStore = database ? new PrismaWebsiteEnquiryStore(database.prisma) : undefined
-const websiteEnquiries = websiteEnquiryStore ? new WebsiteEnquiryService(websiteEnquiryStore) : undefined
+const websiteEnquiries = websiteEnquiryStore ? new WebsiteEnquiryService(websiteEnquiryStore, async () => (await plans!.offered()).map(plan => plan.name)) : undefined
 const websiteEnquiryEmails = websiteEnquiryStore ? new WebsiteEnquiryEmailWorker(websiteEnquiryStore, new SmtpWebsiteEnquiryEmailDelivery()) : undefined
 const subscription = database ? new SubscriptionService(new PrismaSubscriptionStore(database.prisma), new SmtpInvoiceMailer(), new PrismaLetterheadStore(database.prisma), platformSettings) : undefined
 const support = database ? new SupportService(new PrismaSupportIncidentStore(database.prisma), new SmtpSupportEmailDelivery()) : undefined
@@ -184,13 +209,13 @@ const apiRouters = database ? (() => {
     : new PrismaResetStore(database.prisma)
   const reset = new ResetService(resetStore, delivery, resetConfig)
   const master = new MasterService(new PrismaMasterStore(database.prisma), store, Number(process.env.MASTER_PAGE_SIZE ?? 25), cache, Number(process.env.MASTER_CACHE_TTL_SECONDS ?? 300))
-  const access = new AccessService(new PrismaAccessStore(database.prisma), store)
+  const access = new AccessService(new PrismaAccessStore(database.prisma), store, plans ?? undefined)
   const expense = new ExpenseService(new PrismaExpenseStore(database.prisma), store, new CsvExpenseExportStorage(publicDirectory, authConfig.publicBaseUrl), Number(process.env.EXPENSE_PAGE_SIZE ?? 25), Number(process.env.EXPENSE_EXPORT_LIMIT ?? 10_000))
   const users = new UserService(new PrismaUserStore(database.prisma), store, Number(process.env.USER_PAGE_SIZE ?? 25))
   const workforce = new WorkforceService(new PrismaWorkforceStore(database.prisma), store, Number(process.env.WORKFORCE_PAGE_SIZE ?? 25))
   const productSearch = new ProductSearchService(new PrismaProductSearchStore(database.prisma), store, Number(process.env.PRODUCT_SEARCH_LIMIT ?? 100))
   const customers = new CustomerService(new PrismaCustomerStore(database.prisma), store, Number(process.env.CUSTOMER_PAGE_SIZE ?? 25))
-  const products = new ProductService(new PrismaProductCatalogStore(database.prisma), store, new DiskProductSample(publicDirectory, authConfig.publicBaseUrl), new DiskProductImageStorage(publicDirectory), authConfig.publicBaseUrl, cache, Number(process.env.PRODUCT_CACHE_TTL_SECONDS ?? 60), Number(process.env.PRODUCT_PAGE_SIZE ?? 25), Number(process.env.PRODUCT_SCAN_LIMIT ?? 10_000), new PrismaProductImportStore(database.prisma), Number(process.env.PRODUCT_IMPORT_ROW_LIMIT ?? 5_000))
+  const products = new ProductService(new PrismaProductCatalogStore(database.prisma), store, new DiskProductSample(publicDirectory, authConfig.publicBaseUrl), new DiskProductImageStorage(publicDirectory), authConfig.publicBaseUrl, cache, redisConfig?.productTtlSeconds ?? 120, Number(process.env.PRODUCT_PAGE_SIZE ?? 25), Number(process.env.PRODUCT_SCAN_LIMIT ?? 10_000), new PrismaProductImportStore(database.prisma), Number(process.env.PRODUCT_IMPORT_ROW_LIMIT ?? 5_000))
   const settings = new SettingsService(new PrismaSettingsStore(database.prisma), store)
   const preferences = new PreferencesService(new PrismaPreferenceStore(database.prisma), store)
   const hotKeys = new HotKeyService(new PrismaHotKeyStore(database.prisma), store, Number(process.env.SETTINGS_PAGE_SIZE ?? 25))
@@ -205,15 +230,78 @@ const apiRouters = database ? (() => {
   const kot = new KotService(new PrismaKotStore(database.prisma), store, Number(process.env.KOT_RESULT_LIMIT ?? 500))
   const kotAdvanced = new KotAdvancedService(new PrismaKotAdvancedStore(database.prisma), store)
   const billing = new BillingService(new PrismaBillingStore(database.prisma), store)
+  const purchaseMasters = new PurchaseMastersStore(database.prisma)
+  const purchase = new PurchaseService({ masters: purchaseMasters, orders: new PurchaseOrderStore(database.prisma), receipts: new PurchaseReceiptStore(database.prisma), returns: new PurchaseReturnStore(database.prisma), payments: new PurchasePaymentStore(database.prisma), accounts: new PurchaseAccountsStore(database.prisma), reports: new PurchaseReportStore(database.prisma) })
+  const ai = new AiService({ credits: new PrismaAiCreditStore(database.prisma), data: new PrismaAiDataStore(database.prisma), reorder: (clientId, input) => purchaseMasters.autoPoSuggestions(clientId, { ...input, fromDate: null, toDate: null }) })
   const reports = new ReportService(new PrismaReportStore(database.prisma), store, Number(process.env.REPORT_PAGE_SIZE ?? 25), Number(process.env.REPORT_SCAN_LIMIT ?? 50_000))
-  return [createAuthRouter(auth), createWhatsAppRouter(auth, whatsApp!), createRegistrationRouter(registrations!), createWebsiteEnquiryRouter(websiteEnquiries!), createAccountRouter(auth, account), createPasswordResetRequestRouter(auth, passwordResetRequests!), createSupportRouter(auth, support!), createResetRouter(reset, { includeForgot: false }), createMasterRouter(auth, master), createAccessRouter(auth, access), createExpenseRouter(auth, expense), createUserRouter(auth, users), createWorkforceRouter(auth, workforce), createProductSearchRouter(auth, productSearch), createCustomerRouter(auth, customers), createProductRouter(auth, products), createSettingsRouter(auth, settings), createPreferencesRouter(auth, preferences), createHotKeyRouter(auth, hotKeys), createCouponRouter(auth, coupons), createKitRouter(auth, kits), createStockAdjustmentRouter(auth, stockAdjustments), createTransferInRouter(auth, transferIn), createTransferOutRouter(auth, transferOut), createHappyHourRouter(auth, happyHours), createDiscountRouter(auth, discounts), createSalonRouter(auth, salon), createKotRouter(auth, kot), createKotAdvancedRouter(auth, kotAdvanced), createBillingRouter(auth, billing), createReportRouter(auth, reports), createIntegrationRouter(auth, integrations!), createSubscriptionRouter(auth, subscription!)]
+  return [
+  createAuthRouter(auth),
+  createWhatsAppRouter(auth, whatsApp!),
+  createRegistrationRouter(registrations!),
+  createWebsiteEnquiryRouter(websiteEnquiries!),
+  createAccountRouter(auth, account),
+  createPasswordResetRequestRouter(auth, passwordResetRequests!),
+  createSupportRouter(auth, support!),
+  createResetRouter(reset, { includeForgot: false }),
+  createMasterRouter(auth, master),
+  createAccessRouter(auth, access),
+  createExpenseRouter(auth, expense),
+  createUserRouter(auth, users),
+  createWorkforceRouter(auth, workforce),
+  createProductSearchRouter(auth, productSearch),
+  createCustomerRouter(auth, customers),
+  createProductRouter(auth, products),
+  createSettingsRouter(auth, settings),
+  createPreferencesRouter(auth, preferences),
+  createDiningSettingsRouter(auth, store, database.prisma),
+  createHotKeyRouter(auth, hotKeys),
+  createCouponRouter(auth, coupons),
+  createKitRouter(auth, kits),
+
+  // Combo Management - nishitha-dev
+  createComboRouter(
+    auth,
+    store,
+    database.prisma,
+    new DiskProductImageStorage(publicDirectory),
+    authConfig.publicBaseUrl
+  ),
+
+  createStockAdjustmentRouter(auth, stockAdjustments),
+  createTransferInRouter(auth, transferIn),
+  createTransferOutRouter(auth, transferOut),
+  createHappyHourRouter(auth, happyHours),
+  createDiscountRouter(auth, discounts),
+  createComplimentaryRouter(auth, store, database.prisma),
+  createSalonRouter(auth, salon),
+  createKotRouter(auth, kot),
+  createKotAdvancedRouter(auth, kotAdvanced),
+  createBillingRouter(auth, billing),
+  createReportRouter(auth, reports),
+  createIntegrationRouter(auth, integrations!),
+  createSubscriptionRouter(auth, subscription!, plans, async current => {
+    const [messages, credits] = await Promise.all([whatsApp?.overview(current).catch(() => null) ?? null, ai.status(current).catch(() => null)])
+    return { whatsapp: messages ? { enabled: messages.enabled, freePerMonth: messages.quota, pricePerMessage: messages.price } : null, ai: credits ? { creditsPerDay: credits.daily } : null }
+  }),
+  createPlanRouter(auth, plans!),
+
+  // Purchase Management - sasi-dev
+  createPurchaseRouter(auth, purchase, plans, account => store.listPurchaseAccess(account.client.id, account.user.roleId, account.user.isAdmin === 1)),
+
+  // ZenxPOS AI - sasi-dev
+  createAiRouter(auth, ai)
+];
 })() : undefined
+
 const webRouters = database ? (() => {
   const adminSecret = process.env.ADMIN_SESSION_SECRET ?? ''
   const adminPath = process.env.ADMIN_PATH ?? '/admin'
   const adminService = new AdminService(new PrismaAdminStore(database.prisma), Number(process.env.ADMIN_PAGE_SIZE ?? 25))
   const clientAdminService = new ClientAdminService(new PrismaClientAdminStore(database.prisma), Number(process.env.ADMIN_PAGE_SIZE ?? 25), new DiskLogoStorage(publicDirectory))
-  return [createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
+  // Admin writes must come from the admin's own origin (CSRF); see routes/admin/session.ts.
+  const adminGuard = Router()
+  adminGuard.use(adminOriginGuard(adminPath, (process.env.ADMIN_ALLOWED_ORIGINS ?? '').split(','), process.env.NODE_ENV === 'production'))
+  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createClientAiAdminRouter(adminService, new ClientAiAdminService(database.prisma), adminSecret, adminPath), createClientPurchaseAdminRouter(adminService, new ClientPurchaseAdminService(database.prisma), adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlanAdminRouter(adminService, plans!, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
 })() : undefined
 const readiness = database ? { async check() { await database.check(); await redis?.check() } } : undefined
 const server = createServer(createApp(readiness, apiRouters, publicDirectory, webRouters, support))

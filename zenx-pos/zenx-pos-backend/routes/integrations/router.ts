@@ -20,6 +20,10 @@ export function createIntegrationRouter(auth: AuthService, service: IntegrationS
   router.get('/subscription/renewal-quote', renewalGuard, wrap(async (_request, response) => { response.json({ success: true, message: 'Renewal quote fetched.', data: await service.renewalQuote(account(response)) }) }))
   router.post('/subscription/cashfree/checkout', renewalGuard, wrap(async (_request, response) => { response.status(201).json({ success: true, message: 'Cashfree renewal checkout created.', data: await service.createCashfreeRenewal(account(response)) }) }))
   router.post('/subscription/cashfree/verify', renewalGuard, wrap(async (request, response) => { response.json({ success: true, message: 'Cashfree renewal status verified.', data: await service.verifyCashfreeRenewal(account(response), request.body) }) }))
+  // Upgrade to another plan, paid now: it starts today and runs 12 months (no carry-forward).
+  router.get('/subscription/upgrade-quote', renewalGuard, wrap(async (request, response) => { response.set('Cache-Control', 'no-store').json({ success: true, message: 'Upgrade quote fetched.', data: await service.upgradeQuote(account(response), request.query.planId) }) }))
+  router.post('/subscription/cashfree/upgrade', renewalGuard, wrap(async (request, response) => { response.status(201).json({ success: true, message: 'Cashfree upgrade checkout created.', data: await service.createCashfreeUpgrade(account(response), request.body) }) }))
+  router.post('/subscription/cashfree/upgrade/verify', renewalGuard, wrap(async (request, response) => { response.json({ success: true, message: 'Cashfree upgrade status verified.', data: await service.verifyCashfreeUpgrade(account(response), request.body) }) }))
   router.use((error: unknown, _request: unknown, response: Response, next: (error: unknown) => void) => { if (error instanceof ApiError) { response.status(error.status).json({ errors: error.message }); return } next(error) })
   return router
 }

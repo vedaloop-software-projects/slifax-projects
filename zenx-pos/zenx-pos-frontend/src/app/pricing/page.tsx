@@ -6,7 +6,7 @@ import './pricing.css'
 
 export const metadata: Metadata = {
   title: 'Plans & Pricing',
-  description: 'Explore ZenxPOS Standard and Premium. Compare your options and request a personalised quote for your software, hardware and business setup.',
+  description: 'Explore ZenxPOS plans and monthly prices. Compare what each plan includes and request a personalised quote for your software, hardware and business setup.',
 }
 
 export default function PricingPage() {

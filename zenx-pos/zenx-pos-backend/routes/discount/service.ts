@@ -8,7 +8,7 @@ const groupBase = z.object({ groupType: z.number().int().min(1).max(5), groupId:
 const groupEdit = groupBase.extend({ id }), one = z.object({ id })
 const groupList = z.object({ page: id.nullable(), status: z.union([z.literal(0), z.literal(1)]).nullable(), groupType: z.number().int().min(1).max(5).nullable(), groupId: id.nullable() })
 const offer = z.number().finite().min(0).nullable()
-const itemBase = z.object({ productId: id, variantId: id, purchaseQty: z.number().finite().positive().max(1_000_000), freeProductId: optionalId, freeVariantId: optionalId, freeQty: offer, discountPercentage: offer.refine(value => value === null || value <= 100), discountValue: offer, fromDate: date, toDate: date, status: z.union([z.literal(0), z.literal(1)]) })
+const itemBase = z.object({ productId: id, variantId: id, purchaseQty: z.number().finite().positive().max(1_000_000), freeProductId: optionalId.nullable(), freeVariantId: optionalId.nullable(), freeQty: offer, discountPercentage: offer.refine(value => value === null || value <= 100), discountValue: offer, fromDate: date, toDate: date, status: z.union([z.literal(0), z.literal(1)]) })
 const itemEdit = itemBase.extend({ id }), itemSearch = z.object({ productId: id, variantId: id })
 const itemList = z.object({ page: id.nullable(), status: z.union([z.literal(0), z.literal(1)]).nullable(), searchStr: z.string().trim().max(255).nullable() })
 const billList = itemList.strict()
@@ -36,7 +36,24 @@ export class DiscountService {
   async editGroup(account: Account, body: unknown) { await this.auth(account, 'edit'); const parsed = groupEdit.safeParse(body); if (!parsed.success) throw new ApiError(422, `Invalid group wise discount: ${parsed.error.issues[0]?.path.join('.') || 'request'} ${parsed.error.issues[0]?.message || 'is invalid'}.`); this.groupResult(await this.store.updateGroup(account, BigInt(parsed.data.id), this.groupInput(parsed.data))) }
   async oneGroup(account: Account, body: unknown) { await this.auth(account, 'view'); const parsed = one.safeParse(body); if (!parsed.success) throw new ApiError(422, 'Invalid group wise discount ID.'); const row = await this.store.getGroup(account.client.id, BigInt(parsed.data.id)); if (!row) throw new ApiError(404, 'Group wise discount details not found.'); return this.groupRow(row) }
   async groups(account: Account, body: unknown) { await this.auth(account, 'view'); const parsed = groupList.safeParse(body); if (!parsed.success) throw new ApiError(422, 'Invalid group wise discount filters.'); const page = parsed.data.page ?? 1, result = await this.store.listGroups(account.client.id, { page, pageSize: this.pageSize, ...(parsed.data.status === null ? {} : { status: parsed.data.status }), ...(parsed.data.groupType === null ? {} : { groupType: parsed.data.groupType }), ...(parsed.data.groupId === null ? {} : { groupId: BigInt(parsed.data.groupId) }) }); return { groupWiseDiscounts: result.rows.map(row => this.groupRow(row)), pagination: this.pagination(page, result.total) } }
-  private itemInput(value: z.infer<typeof itemBase>) { const freeQty = value.freeQty ?? 0, discountPercentage = value.discountPercentage ?? 0, discountValue = value.discountValue ?? 0; if ([freeQty, discountPercentage, discountValue].filter(number => number > 0).length !== 1) throw new ApiError(422, 'Only one among freeQty, discountPercentage or discountValue is allowed.'); if (freeQty > 0 && (!value.freeProductId || !value.freeVariantId)) throw new ApiError(422, 'Free product and free variant are required when free quantity is provided.'); return { productId: BigInt(value.productId), variantId: BigInt(value.variantId), purchaseQty: value.purchaseQty, freeProductId: BigInt(value.freeProductId), freeVariantId: BigInt(value.freeVariantId), freeQty, discountPercentage, discountValue, ...this.dates(value.fromDate, value.toDate), status: value.status } }
+  private itemInput(value: z.infer<typeof itemBase>) {
+    const freeQty = value.freeQty ?? 0
+    const discountPercentage = value.discountPercentage ?? 0
+    const discountValue = value.discountValue ?? 0
+    if ((discountPercentage > 0 && discountValue > 0) || (!freeQty && !discountPercentage && !discountValue)) {
+      throw new ApiError(422, 'Choose one offer type and enter its discount or reward quantity.')
+    }
+    const freeProductId = freeQty > 0 ? value.freeProductId ?? 0 : 0
+    const freeVariantId = freeQty > 0 ? value.freeVariantId ?? 0 : 0
+    if (freeQty > 0 && (!freeProductId || !freeVariantId)) {
+      throw new ApiError(422, 'Reward product and variant are required when a reward quantity is provided.')
+    }
+    return {
+      productId: BigInt(value.productId), variantId: BigInt(value.variantId), purchaseQty: value.purchaseQty,
+      freeProductId: BigInt(freeProductId), freeVariantId: BigInt(freeVariantId),
+      freeQty, discountPercentage, discountValue, ...this.dates(value.fromDate, value.toDate), status: value.status,
+    }
+  }
   private itemResult(value: DiscountResult) { if (value === 'created' || value === 'updated') return; const errors: Partial<Record<DiscountResult, [number, string]>> = { missing: [404, 'Item wise discount not found.'], product_missing: [422, 'Product not found.'], variant_missing: [422, 'Variant not found.'], free_product_missing: [422, 'Free product not found.'], free_variant_missing: [422, 'Free variant not found.'], discount_too_high: [422, 'Discount value should not exceed sale price.'], overlap: [400, 'Discount already exists for selected product, variant and date range.'] }; const error = errors[value] ?? [422, 'Invalid item wise discount.']; throw new ApiError(error[0], error[1]) }
   private itemRow(value: ItemDiscountRow) { return { ...value, id: safe(value.id), productId: safe(value.productId), variantId: safe(value.variantId), freeProductId: safe(value.freeProductId), freeVariantId: safe(value.freeVariantId), fromDate: formatDate(value.fromDate), toDate: formatDate(value.toDate) } }
   private pagination(page: number, total: number) { return { currentPage: page, lastPage: Math.max(1, Math.ceil(total / this.pageSize)), perPage: this.pageSize, totalRecords: total } }

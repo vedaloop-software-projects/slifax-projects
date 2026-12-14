@@ -60,12 +60,17 @@ export const services = {
   },
 }
 
-// Quote-led plan guidance. The backend stores client-specific subscription terms;
-// it does not define Standard/Premium entitlements. Confirm scope in each quote.
+// Pricing page copy. Live plan names, prices, modules and features come from the backend
+// (GET /plans, managed by the super admin), so none of them are hard-coded here.
+// `included` and `chargedSeparately` are comparison rows that hold for every live plan.
+// `plans` and `comparison` are the quote-only fallback, shown only when the live plans
+// cannot be loaded; they never carry prices.
 export const pricing = {
+  included: ['GST billing & invoicing', 'Inventory & stock management', 'Customer records', 'Sales & business reports'],
+  chargedSeparately: 'WhatsApp messages & ZenxPOS AI credits',
   plans: [
-    { name: 'Standard', eyebrow: 'YOUR EVERYDAY, CONNECTED', text: 'A focused setup for the essentials of your store. Start with the tools that keep your counter moving.', audience: 'For everyday single-store operations', features: ['Billing & inventory workflows', 'Customer records & sales reports', 'Compatible hardware setup', 'Team onboarding guidance'] },
-    { name: 'Premium', eyebrow: 'ROOM FOR WHAT’S NEXT', text: 'Bring a wider operation together. Explore multi-store management, integrations and a setup shaped around your next stage.', audience: 'For more complex business needs', features: ['Core billing & inventory workflows', 'Multi-store management', 'Integration options for your business', 'Tailored rollout planning'] },
+    { name: 'Basic', eyebrow: 'YOUR EVERYDAY, CONNECTED', text: 'Billing, stock, customers and reports: the essentials that keep your counter moving.', audience: 'For stores that buy without purchase orders', features: ['GST billing & invoicing', 'Inventory & stock management', 'Customer records & offers', 'Sales & stock reports'] },
+    { name: 'Premium', eyebrow: 'ROOM FOR WHAT’S NEXT', text: 'Everything in Basic, plus the full purchase module from purchase order to supplier payment.', audience: 'For stores that manage suppliers and purchases', features: ['Everything in Basic', 'Purchase orders, GRN & purchase invoices', 'Supplier payments, ledger & outstanding', 'Purchase returns, notes & reports'] },
   ],
   comparison: [
     { feature: 'GST billing & invoicing', standard: 'Available', premium: 'Available' },
@@ -73,8 +78,8 @@ export const pricing = {
     { feature: 'Customer records', standard: 'Available', premium: 'Available' },
     { feature: 'Sales & business reports', standard: 'Available', premium: 'Available' },
     { feature: 'Barcode scanner & printer compatibility', standard: 'Compatibility check', premium: 'Compatibility check' },
-    { feature: 'Multi-store management', standard: 'Premium scope', premium: 'Discuss your setup' },
-    { feature: 'Business integrations', standard: 'Premium scope', premium: 'Discuss your setup' },
+    { feature: 'Purchase module', standard: 'Premium plan', premium: 'Available' },
+    { feature: 'WhatsApp messages & ZenxPOS AI credits', standard: 'Charged separately', premium: 'Charged separately' },
     { feature: 'Onboarding & rollout', standard: 'Store setup discussion', premium: 'Tailored rollout discussion' },
     { feature: 'Software, devices & service scope', standard: 'Confirmed in your quote', premium: 'Confirmed in your quote' },
   ],
