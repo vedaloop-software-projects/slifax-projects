@@ -169,7 +169,7 @@ export class PrismaReportStore implements ReportStore {
     const dineIn = { count: 0, amount: 0 }
     const takeAway = { count: 0, amount: 0 }
     for (const group of [...current, ...archived]) {
-      const totals = group.bill_type === 2 ? takeAway : dineIn
+      const totals = [2, 3].includes(group.bill_type) ? takeAway : dineIn
       totals.count += group._count._all
       totals.amount += Number(group._sum.grand_total ?? 0)
     }
@@ -184,7 +184,7 @@ export class PrismaReportStore implements ReportStore {
     const billedOrders = (bills: typeof currentRecent, source: string) => bills.map(bill => ({
       id: `${source}-${bill.id}`,
       reference: bill.bill_no,
-      name: bill.bill_type === 2 ? 'Take Away' : 'Dine In',
+      name: bill.bill_type === 3 ? 'Delivery' : bill.bill_type === 2 ? 'Take Away' : 'Dine In',
       date: bill.bill_date.toISOString(),
       amount: Number(bill.grand_total),
       status: bill.bill_mode === 5 ? 'Cancelled' as const : 'Completed' as const,
