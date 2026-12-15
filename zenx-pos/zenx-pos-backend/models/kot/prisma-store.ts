@@ -1,4 +1,4 @@
-import { sessionPrinting, orderPrint, ticketRows } from './printing.ts';
+import { sessionPrinting, orderPrint, ticketRows } from './receipts/printing.ts';
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
 import { findActiveWaiter } from "./waiter.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";

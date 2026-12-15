@@ -1,5 +1,5 @@
 import type { Prisma, KotMast } from '@prisma/client';
-import { readPrinting } from '../settings/printing.ts';
+import { readPrinting } from '../../settings/printing.ts';
 
 type Db = Prisma.TransactionClient;
 const n = Number;
