@@ -144,6 +144,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
     })
     .refine((v) => v.qty > 0 || v.replaceQuantity === true),
   saveTakeawayBill: strictObject({
+    delivery: z.literal(true).optional(),
     billType: z.union([z.literal(1), z.literal(2)]),
     productOfferGifts,
     applyCustomerDiscount: z.literal(true).optional(),
@@ -156,7 +157,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
     roundOffValue: z.number().finite().min(-1000).max(1000).optional(),
     customerId: id.nullable().optional(),
     billMode: z.number().int().min(1).max(4).optional(),
-  }),
+  }).refine(value => !value.delivery || value.billType === 2),
   KotClearTempBill: object({}),
   KotSuspendBill: object({
     customerName: nullable,

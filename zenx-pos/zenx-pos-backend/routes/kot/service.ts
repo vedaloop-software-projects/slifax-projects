@@ -47,6 +47,7 @@ const result = (v: string) => {
     conflict: [409, "Reservation slot unavailable."],
     missing: [404, "Reservation not found."],
     occupied: [409, "Table is already occupied."],
+    kot_disabled: [409, "KOT orders are disabled."],
     product_missing: [422, "Invalid product or variant."],
     customer_missing: [422, "Select an active customer."],
     customer_assigned: [409, "The table customer changed. Reload the table order."],

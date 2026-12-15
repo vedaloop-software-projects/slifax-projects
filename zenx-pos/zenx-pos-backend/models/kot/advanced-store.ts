@@ -1,3 +1,5 @@
+import { sessionPrinting, orderPrint, printLines } from './printing.ts';
+import { readPrinting } from '../settings/printing.ts';
 import { lockDining } from "./dining-lock.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
 import { latestReceipt, receiptLabels } from "./receipts/reprint.ts";
@@ -352,7 +354,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
   private async save(a: Account, x: Record<string, unknown>, table: boolean) {
     return this.p.$transaction(
       async (t) => {
-        if (table) await lockDining(t, a.client.id);
+        const config = table ? null : await sessionPrinting(t, a.client.id);
+        const direct = readPrinting(config?.raw);
+        const autoKot = direct?.direct === 'kot' && !config?.disabled;
+        if (table || autoKot) await lockDining(t, a.client.id);
         let rows = await t.kotTempTran.findMany({
           where: { client_id: a.client.id, user_id: a.user.id },
           orderBy: { id: "asc" },
@@ -360,6 +365,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         if (!rows.length && !x.complimentary)
           throw new Error("No KOT bill items found.");
         let session = null;
+        let tablePrinting: string | null = null;
         if (table) {
           session = await t.tableSessions.findFirst({
             where: {
@@ -378,8 +384,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               table_session_id: session.id,
               kot_status: { not: 5 },
             },
-            select: { id: true },
+            select: { id: true, printing: true },
+            orderBy: {id: "asc"},
           });
+          tablePrinting = tickets[0]?.printing ?? null;
           const lines = await t.kotTran.findMany({
             where: {
               client_id: a.client.id,
@@ -620,7 +628,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             user_id: a.user.id,
             bill_no: billNo,
             bill_date: now,
-            bill_type: table ? 0 : num(x.billType),
+            bill_type: table ? 0 : x.delivery ? 3 : num(x.billType),
             table_session_id: session?.id ?? null,
             table_id: session?.table_id ?? null,
             waiter_id: session?.waiter_id ?? a.user.id,
@@ -733,7 +741,38 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             now,
           ),
         });
-        return { id: master.id, billNumber: billNo, billDate: now, total,
+        const printing = table
+          ? readPrinting(tablePrinting)
+          : direct;
+        let output = {};
+        const label = (x.delivery ? 'Delivery' : x.billType === 1 ? 'Dine In' : 'Take Away') + ' #' + billNo;
+        // Keep non-kitchen products on the customer bill only.
+        const excluded = autoKot || direct?.direct === 'kitchen'
+          ? new Set(await disabledKotProducts(t, a.client.id, billedRows.map(row => row.product_id)))
+          : null;
+        const kitchenRows = excluded ? billedRows.filter(row => !excluded.has(row.product_id)) : [];
+        if (autoKot && kitchenRows.length) {
+          const day = businessCalendarDay(now);
+          const last = await t.kotMast.findFirst({
+            where:{client_id:a.client.id,kot_date:day},orderBy:{id:'desc'},
+          });
+          const kot = await t.kotMast.create({data:{
+            client_id:a.client.id, direct_bill_id:master.id, printing:config!.raw,
+            kot_date:day, kot_no:String(Number(last?.kot_no ?? 0)+1),
+            remarks:label, created_by:a.user.id, updated_by:a.user.id,
+            created_at:now, updated_at:now,
+          }});
+          await t.kotTran.createMany({data:kitchenRows.map(row => ({
+            client_id:a.client.id, kot_id:kot.id, product_id:row.product_id,
+            variant_id:row.variant_id, qty:row.qty, price:row.price,
+            amount:Number(row.qty)*Number(row.price), created_at:now, updated_at:now,
+          }))});
+          output = await orderPrint(t, kot);
+        } else if (direct?.direct === 'kitchen' && kitchenRows.length) {
+          output = {printEvent:{printing:direct,kind:'direct',tableName:label,
+            kot:{kotNo:billNo,createdAt:now,items:await printLines(t,a.client.id,kitchenRows)}}};
+        }
+        return { ...output, ...(printing ? {printing} : {}), id: master.id, billNumber: billNo, billDate: now, total,
           taxBreakup: kotTaxBreakup(billedRows, settings?.exclusive_gst_billing === 1),
         };
       },
@@ -826,6 +865,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               )
             )
               throw new Error("Invalid product or variant.");
+            const config = await sessionPrinting(t, c, s.id);
+            if (config.disabled) throw new Error("KOT orders are disabled.");
             const now = new Date(),
               kotDate = businessCalendarDay(now),
               last = await t.kotMast.findFirst({
@@ -836,6 +877,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 data: {
                   client_id: c,
                   kot_no: String(Number(last?.kot_no ?? 0) + 1),
+                  printing: config.raw,
                   kot_date: kotDate,
                   table_session_id: s.id,
                   table_id: s.table_id,
@@ -864,7 +906,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 };
               }),
             });
-            return { id: kot.id, kotNumber: kot.kot_no };
+            return { id: kot.id, kotNumber: kot.kot_no, ...await orderPrint(t, kot) };
           },
           { isolationLevel: "Serializable" },
         );
@@ -925,7 +967,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               where: { id: kotId },
               data: { kot_status: kotStatus, updated_by: u, updated_at: now },
             });
-            return { status };
+            return { status, ...(status === 5 ? await orderPrint(t, kot, [line.id]) : {}) };
           },
           { isolationLevel: "Serializable" },
         );
@@ -1828,7 +1870,23 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               where: { id: bill.id },
               data: { bill_mode: 5, updated_at: new Date() },
             });
-            return { cancelled: true };
+            const linked = await t.kotMast.findFirst({
+              where: {client_id:c, direct_bill_id:bill.id, kot_status:{lt:4}},
+            });
+            if (!linked) return { cancelled: true };
+            const pending = await t.kotTran.findMany({
+              where:{client_id:c,kot_id:linked.id,item_status:{lt:4}}, select:{id:true},
+            });
+            const ids = pending.map(row => row.id);
+            const updated_at = new Date();
+            await t.kotTran.updateMany({
+              where:{client_id:c,kot_id:linked.id,id:{in:ids}},
+              data:{item_status:5, updated_at},
+            });
+            await t.kotMast.update({
+              where:{id:linked.id}, data:{kot_status:5,updated_at,updated_by:u},
+            });
+            return { cancelled: true, ...await orderPrint(t, linked, ids) };
           },
           { isolationLevel: "Serializable" },
         );
