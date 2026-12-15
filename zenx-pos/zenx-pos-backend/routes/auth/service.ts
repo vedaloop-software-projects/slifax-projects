@@ -22,7 +22,7 @@
   const optionalText = (limit: number) => z.preprocess(value => typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : null, z.string().nullable())
   const foodAndBeverageTypeId = 2
   const loginSchema = z.object({
-    appType: z.enum(['retail', 'restaurant']).default('retail'),
+    appType: z.enum(['retail', 'restaurant']).optional(),
     mobileEmail: z.string().trim().min(1).max(255),
     password: z.string().min(1).max(128),
     // Older app builds send no device details; they share one 'unknown' device slot.
@@ -33,9 +33,8 @@
     // Builds released before 05-11-2026 send the device's zone. It is accepted so they can
     // still log in, and never used.
     timeZone: optionalText(64),
-    // Which app is signing in. The retail app sends 'retail'; the restaurant app and older
-    // retail builds send nothing and are not checked.
-    app: z.preprocess(value => typeof value === 'string' ? value.trim().toLowerCase() : undefined, z.enum(['retail', 'restaurant']).optional().catch(undefined)),
+    // Older clients use "app" and expect WRONG_APP on a mismatch.
+    app: z.preprocess(value => typeof value === 'string' ? value.trim().toLowerCase() : value, z.enum(['retail', 'restaurant']).optional()),
   })
   const alertResponseSchema = z.object({ alertId: z.coerce.number().int().positive().safe(), response: z.enum(['me', 'not_me', 'dismissed']) })
 
@@ -170,27 +169,23 @@
 
     async login(input: unknown, context: LoginContext = {}) {
       const parsed = loginSchema.safeParse(input)
-      if (!parsed.success) throw new ApiError(422, 'Invalid login details.')
+      if (!parsed.success || (parsed.data.app && parsed.data.appType && parsed.data.app !== parsed.data.appType)) {
+        throw new ApiError(422, 'Invalid login details.')
+      }
       const account = await this.store.findAccountByLogin(parsed.data.mobileEmail)
       if (!account?.user.passwordHash || !await compare(parsed.data.password, normalizeLaravelHash(account.user.passwordHash))) {
         throw new ApiError(422, 'Invalid email/mobile or password.')
       }
-  const requiredApp =
-    account.client.businessTypeId === foodAndBeverageTypeId
-      ? 'restaurant'
-      : 'retail'
-
- if ((parsed.data.app ?? parsed.data.appType) !== requiredApp) {
-    const appName = requiredApp === 'restaurant'
-      ? 'Restaurant'
-      : 'Retail'
-
-    throw new ApiError(
-      422,
-      `Please use the Zenx POS ${appName} app to sign in with this email or mobile number.`,
-      { code: 'APP_TYPE_MISMATCH' }
-    )
-  }
+      const app = parsed.data.appType ?? parsed.data.app ?? 'retail'
+      const restaurant = account.client.businessTypeId === foodAndBeverageTypeId || isRestaurantBusinessType(account.businessType)
+      if ((app === 'restaurant') !== restaurant) {
+        const appName = restaurant ? 'Restaurant' : 'Retail'
+        const message = `Please use the Zenx POS ${appName} app to sign in with this email or mobile number.`
+        if (parsed.data.app && !parsed.data.appType) {
+          throw new ApiError(403, restaurant ? RESTAURANT_ACCOUNT_MESSAGE : message, { code: 'WRONG_APP' })
+        }
+        throw new ApiError(422, message, { code: 'APP_TYPE_MISMATCH' })
+      }
       const [permissions, purchaseAccess, aiEnabled] = await Promise.all([this.store.listPermissions(account.user.clientId, account.user.roleId), this.purchaseAccess(account), this.aiEnabled(account)])
       if (permissions.length === 0 && Object.keys(purchaseAccess).length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')
       const sessionId = this.sessions ? randomBytes(32).toString('hex') : undefined
