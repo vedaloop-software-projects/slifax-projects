@@ -14,7 +14,7 @@ import { createAccountRouter } from '../router.ts'
 
 const account: Account = {
   user: { id: 3n, clientId: 7n, name: 'Praveen', mobile: '9876543210', email: 'p@example.com', passwordHash: null, roleId: 4, updatedAt: null },
-  client: { id: 7n, businessTypeId: 2, businessName: 'Demo Store', logo: null, address: 'Chennai', city: 'Chennai', startDate: new Date('2025-01-01'), endDate: new Date('2030-12-31') },
+  client: { id: 7n, businessTypeId: 4, businessName: 'Demo Store', logo: null, address: 'Chennai', city: 'Chennai', startDate: new Date('2025-01-01'), endDate: new Date('2030-12-31') },
   businessType: 'Retail', roleTitle: 'Admin',
 }
 

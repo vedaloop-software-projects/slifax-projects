@@ -287,6 +287,7 @@ export class ProductService {
         .safeParse(json(fields.variants, "Variants")),
       cc = controls
         .omit({ productId: true })
+        .extend({ kotRequired: flag.default(a.client.businessTypeId === 2 ? 1 : 0) })
         .safeParse(json(fields.productControl, "Product control"));
     if (!pp.success || !vv.success || !cc.success)
       throw new ApiError(422, "Invalid product, variant, or control details.");

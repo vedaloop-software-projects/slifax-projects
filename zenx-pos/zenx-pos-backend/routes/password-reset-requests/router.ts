@@ -9,8 +9,9 @@ const handle = (action: AsyncHandler): RequestHandler => (request, response, nex
 export function createPasswordResetRequestRouter(auth: AuthService, service: PasswordResetRequestService) {
   const router = Router(), protectedRoute = authenticate(auth)
   router.post('/forgotPassword', handle(async (request, response) => {
-    await service.request(request.body)
-    response.json({ success: true, message: 'If the mobile number is registered, the reset request was sent to the appropriate administrator.', data: null })
+    const sent = await service.request(request.body)
+    if (!sent) throw new ApiError(422, 'This mobile number is not registered with Zenx POS. Please register first to continue.')
+    response.json({ success: true, message: 'Your password reset request was sent to your administrator.', data: null })
   }))
   router.get('/passwordResetRequests', protectedRoute, handle(async (_request, response) => {
     const rows = await service.tenantList((response.locals as AuthenticatedLocals).account)
