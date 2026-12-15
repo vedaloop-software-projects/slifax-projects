@@ -56,3 +56,18 @@ test("Business Settings reads defaults and validates tenant-scoped dining change
   auth.permissions[0]!.edit = 0;
   assert.equal((await post(base, "saveReservationDiningSettings", token, defaultDiningPolicy)).status, 403);
 }));
+
+test('printing preferences validate independent copies and keep KDS and hardware separate', () => api(async (base, token, store) => {
+  const printing = { kitchen:false, customerOrder:true, waiter:true, direct:'kot', copies:2, token:true };
+  const save = (enableKot:number, patch = {}) => post(base, 'addKotSettings', token,
+    { printingOnly:true, enableKot, printing:{...printing,...patch} });
+  assert.equal((await save(0)).status,422);
+  assert.equal((await save(1,{copies:0})).status,422);
+  assert.equal((await save(1,{copies:11})).status,422);
+  assert.equal((await save(1,{printerPath:'USB'})).status,422);
+  assert.equal((await save(1)).status,200);
+  assert.deepEqual(store.savedKot?.printing,printing);
+  assert.equal(store.savedKot?.printingOnly,true);
+  assert.equal(store.savedHardware,undefined);
+  assert.equal((await save(0,{direct:'kitchen'})).status,200);
+}));

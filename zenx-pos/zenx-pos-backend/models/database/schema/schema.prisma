@@ -817,6 +817,7 @@ model KotSettings {
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
   kot_format_number String?  @db.VarChar(16)
+  printing String?  @db.Text
   @@map("kot_settings")
 }
 
@@ -1697,8 +1698,8 @@ model KotMast {
   client_id BigInt  @db.UnsignedBigInt
   kot_no String  @db.VarChar(30)
   kot_date DateTime?  @db.Date
-  table_session_id BigInt  @db.UnsignedBigInt
-  table_id BigInt  @db.UnsignedBigInt
+  table_session_id BigInt?  @db.UnsignedBigInt
+  table_id BigInt?  @db.UnsignedBigInt
   waiter_id BigInt?  @db.UnsignedBigInt
   kot_status Int @default(1) @db.TinyInt
   remarks String?  @db.Text
@@ -1706,9 +1707,11 @@ model KotMast {
   updated_by BigInt?  @db.UnsignedBigInt
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  printing String?  @db.Text
+  direct_bill_id BigInt?  @db.UnsignedBigInt
   rel_client_id Users @relation("kot_mast_client_id_foreign", fields: [client_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_mast_client_id_foreign")
-  rel_table_session_id TableSessions @relation("kot_mast_table_session_id_foreign", fields: [table_session_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_mast_table_session_id_foreign")
-  rel_table_id Tables @relation("kot_mast_table_id_foreign", fields: [table_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_mast_table_id_foreign")
+  rel_table_session_id TableSessions? @relation("kot_mast_table_session_id_foreign", fields: [table_session_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_mast_table_session_id_foreign")
+  rel_table_id Tables? @relation("kot_mast_table_id_foreign", fields: [table_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_mast_table_id_foreign")
   rel_waiter_id ClientUsers? @relation("kot_mast_waiter_id_foreign", fields: [waiter_id], references: [id], onDelete: SetNull, onUpdate: Restrict, map: "kot_mast_waiter_id_foreign")
   rel_created_by ClientUsers? @relation("kot_mast_created_by_foreign", fields: [created_by], references: [id], onDelete: SetNull, onUpdate: Restrict, map: "kot_mast_created_by_foreign")
   back_kot_tran_kot_id KotTran[] @relation("kot_tran_kot_id_foreign")
@@ -1719,6 +1722,7 @@ model KotMast {
   @@index([table_id], map: "kot_mast_table_id_index")
   @@index([waiter_id], map: "kot_mast_waiter_id_index")
   @@index([kot_status], map: "kot_mast_kot_status_index")
+  @@unique([client_id, direct_bill_id], map: "kot_mast_direct_bill")
   @@map("kot_mast")
 }
 

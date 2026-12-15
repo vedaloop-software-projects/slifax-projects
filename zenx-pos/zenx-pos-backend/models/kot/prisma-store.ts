@@ -1,3 +1,4 @@
+import { sessionPrinting, orderPrint, ticketRows } from './printing.ts';
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
 import { findActiveWaiter } from "./waiter.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
@@ -7,10 +8,7 @@ import { businessCalendarDay, businessDayRange } from "../system/business-time.t
 import type { Account } from "../auth/contracts.ts";
 import type { KotItem, KotStore, ReservationInput } from "./contracts.ts";
 type Db = PrismaClient | Prisma.TransactionClient;
-const n = (v: unknown) => Number(v),
-  statusName = (x: number) =>
-    ["Unknown", "Pending", "Preparing", "Ready", "Served", "Cancelled"][x] ??
-    "Unknown";
+const n = (v: unknown) => Number(v);
 export class PrismaKotStore implements KotStore {
   private readonly p: PrismaClient;
   constructor(p: PrismaClient) {
@@ -963,6 +961,8 @@ export class PrismaKotStore implements KotStore {
         })) return "occupied";
         if (await this.seatingConflict(tx, clientId, tableId, now, addMinutes(now, duration + policy.cleaningMinutes), reservation?.id))
           return "reserved";
+        const config = i.items.length ? await sessionPrinting(tx, clientId) : null;
+        if (config?.disabled) return "kot_disabled";
         if (i.items.length && !(await this.validItems(tx, clientId, i.items))) return "product_missing";
         const waiter = i.waiterId ? await findActiveWaiter(tx, clientId, i.waiterId) : null;
         if (i.waiterId && !waiter) return "waiter_missing";
@@ -998,6 +998,7 @@ export class PrismaKotStore implements KotStore {
               updated_at: now,
             },
           });
+        let event = {};
         if (i.items.length) {
           const kotDate = businessCalendarDay(now);
           const last = await tx.kotMast.findFirst({
@@ -1008,6 +1009,7 @@ export class PrismaKotStore implements KotStore {
             data: {
               client_id: a.client.id,
               kot_no: String(Number(last?.kot_no ?? 0) + 1),
+              printing: config?.raw ?? null,
               kot_date: kotDate,
               table_session_id: session.id,
               table_id: tableId,
@@ -1047,8 +1049,9 @@ export class PrismaKotStore implements KotStore {
               },
             });
           }
+          event = await orderPrint(tx, kot);
         }
-        return this.sessionStartResult(session, reservation);
+        return { ...this.sessionStartResult(session, reservation), ...event };
       },
       { isolationLevel: "ReadCommitted" },
     );
@@ -1153,17 +1156,7 @@ export class PrismaKotStore implements KotStore {
           where: { id: s.reservation_id, client_id: c },
           select: { id: true, no_of_persons: true, reservation_time: true },
         }) : null,
-      ]),
-      items = await this.p.kotTran.findMany({
-        where: { client_id: c, kot_id: { in: kots.map((x) => x.id) } },
-        orderBy: { id: "asc" },
-      }),
-      products = await this.p.products.findMany({
-        where: { client_id: c, id: { in: items.map((x) => x.product_id) } },
-      }),
-      variants = await this.p.productVariants.findMany({
-        where: { client_id: c, id: { in: items.map((x) => x.variant_id) } },
-      });
+      ]);
     return {
       tableSessionId: n(s.id),
       tableId: n(s.table_id),
@@ -1177,33 +1170,7 @@ export class PrismaKotStore implements KotStore {
       reservationTime: reservation?.reservation_time ?? null,
       waiterId: s.waiter_id == null ? null : n(s.waiter_id),
       waiterName: waiter?.name ?? null,
-      kots: kots.map((k) => ({
-        kotId: n(k.id),
-        kotNo: k.kot_no,
-        kotStatus: k.kot_status,
-        kotStatusName: statusName(k.kot_status),
-        createdAt: k.created_at?.toISOString() ?? null,
-        remarks: k.remarks,
-        items: items
-          .filter((x) => x.kot_id === k.id)
-          .map((x) => ({
-            kotTranId: n(x.id),
-            productId: n(x.product_id),
-            categoryId: n(products.find(p => p.id === x.product_id)?.category_id ?? 0n) || null,
-            productFullName:
-              products.find((p) => p.id === x.product_id)?.product_full_name ??
-              null,
-            variantId: n(x.variant_id),
-            packSize:
-              variants.find((v) => v.id === x.variant_id)?.pack_size ?? null,
-            qty: n(x.qty),
-            price: n(x.price),
-            amount: n(x.amount),
-            itemStatus: x.item_status,
-            itemStatusName: statusName(x.item_status),
-            remarks: x.remarks,
-          })),
-      })),
+      kots: await ticketRows(this.p, c, kots),
     };
   }
   async session(c: bigint, id: bigint) {
@@ -1219,6 +1186,19 @@ export class PrismaKotStore implements KotStore {
     for (const s of sessions.slice(0, l)) {
       const x = await this.sessionData(c, s.id, status);
       if (x && (x as any).kots.length) rows.push(x);
+    }
+    // Paid direct orders remain visible to KDS until served or cancelled.
+    const direct = await this.p.kotMast.findMany({
+      where: {client_id: c, table_session_id: null, direct_bill_id: {not:null},
+        kot_status: status ? {equals:status, lt:4} : {lt:4}},
+      orderBy: {id:'asc'}, take: l + 1,
+    });
+    if (direct.length) {
+      const tickets = await ticketRows(this.p, c, direct.slice(0,l));
+      for (const ticket of tickets) rows.push({tableSessionId:null, tableId:null,
+        orderType:ticket.remarks?.startsWith('Delivery') ? 'delivery'
+          : ticket.remarks?.startsWith('Take Away') ? 'takeaway' : 'dine-in',
+        customerName:null,waiterName:null,tableName:ticket.remarks, kots:[ticket]});
     }
     const [
         totalKots,
@@ -1241,6 +1221,6 @@ export class PrismaKotStore implements KotStore {
         servedKots,
         cancelledKots,
       };
-    return { rows, counts, truncated: sessions.length > l };
+    return { rows, counts, truncated: sessions.length > l || direct.length > l };
   }
 }

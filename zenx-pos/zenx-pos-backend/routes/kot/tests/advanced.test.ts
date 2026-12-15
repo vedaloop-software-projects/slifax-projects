@@ -559,6 +559,7 @@ test('checkout saves both KOT rounds as one paid bill and leaves table release t
   const result = await service.execute('saveTableBill', account, {
     tableSessionId: 1, totalAmount: 183.75, payment: [{ paymentModeId: 1, amount: 100 }, { paymentModeId: 2, amount: 83.75 }],
   });
+  assert.equal(Object.hasOwn(result as object, 'printEvent'), false);
   assert.equal((result as { billNumber: string }).billNumber, '9');
   assert.deepEqual((result as { taxBreakup: unknown }).taxBreakup, [
     { taxPercentage: 5, taxableAmount: 175, gstAmount: 8.75 },
@@ -650,13 +651,18 @@ test('KDS item updates persist ticket status for table history', async () => {
   let ticketStatus = 1;
   const database = {
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
+    products: {findMany: async () => []},
+    productVariants: {findMany: async () => []},
     kotMast: {
-      findFirst: async () => ({ id: 1n }),
+      findFirst: async () => ({ id: 1n, client_id:7n, printing:JSON.stringify({
+        kitchen:true,customerOrder:true,waiter:true,direct:'bill',copies:1,token:false,
+      }) }),
       update: async ({ data }: { data: { kot_status: number } }) => { ticketStatus = data.kot_status; },
     },
     kotTran: {
       findFirst: async ({ where }: { where: { id: bigint } }) => items.find(item => item.id === where.id),
-      findMany: async () => items,
+      findMany: async ({where}:any) => items.filter(item=>!where.id || where.id.in.includes(item.id))
+        .map(item=>({...item,kot_id:1n,qty:1,product_id:5n,variant_id:8n,price:10})),
       update: async ({ where, data }: { where: { id: bigint }; data: { item_status: number } }) => {
         items.find(item => item.id === where.id)!.item_status = data.item_status;
       },
@@ -667,12 +673,48 @@ test('KDS item updates persist ticket status for table history', async () => {
   await update('updateKotItemPreparing', 2);
   await update('updateKotItemReady', 2);
   assert.equal(ticketStatus, 2);
-  await update('cancelKotItem', 3);
+  const cancellation = await update('cancelKotItem', 3) as any;
+  assert.equal(cancellation.printEvent.kind,'cancel');
+  assert.deepEqual(cancellation.printEvent.kot.items.map((item:any)=>item.kotTranId),[3]);
+  assert.deepEqual(await update('cancelKotItem', 3), {status:5});
   assert.equal(ticketStatus, 3);
   await update('updateKotItemServed', 2);
   assert.equal(ticketStatus, 4);
   await update('updateKotItemServed', 2);
   await assert.rejects(update('updateKotItemReady', 2), /status changed/);
+});
+
+test('reprint defaults to the latest saved bill and looks up a previous bill by tenant, date and number', async () => {
+  const archived = { client_id: 7n, bill_date: new Date('2026-12-02T11:00:00Z'), bill_no: '8', bill_mode: 1 };
+  const current = { ...archived, bill_date: new Date('2026-12-03T11:00:00Z'), bill_no: '9' };
+  const find = (bill: typeof current) => async ({ where }: { where: { client_id: bigint; bill_no?: string; bill_date?: { gte: Date; lt: Date } } }) => {
+    assert.equal(where.client_id, 7n);
+    assert.ok(where.bill_date);
+    if (!where.bill_no) assert.equal((where as { bill_mode?: number }).bill_mode, 1);
+    return (!where.bill_no || where.bill_no === bill.bill_no) && where.bill_date.gte <= bill.bill_date && where.bill_date.lt > bill.bill_date ? bill : null;
+  };
+  const empty = { findMany: async () => [] };
+  const db = {
+    kotBillMast: { findFirst: find(current) }, kotPrevBillMast: { findFirst: find(archived) },
+    kotPrevBillTran: { findMany: async () => [{ product_id: 4n, qty: 2, price: 30 }] },
+    kotBillTran: { findMany: async () => [{ product_id: 4n, qty: 1, price: 30 }] },
+    kotBillPayments: empty, paymentModes: empty, billingSettingsDescriptions: empty,
+    billingSettings: { findFirst: async () => null },
+    products: { findMany: async () => [{ id: 4n, product_full_name: 'Tea' }] },
+  };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient), new Auth());
+  const lookup = (billNumber: string, billDate: string) => service.execute('getKotPrint', account, { billNumber, billDate, reprint: true });
+  const latest = (date: string) => service.execute('getKotDayCloseReport', account, { date, latestBillOnly: true });
+  assert.deepEqual(await latest('03-12-2026'), { latestBill: { billNumber: '9', billDate: '03-12-2026' } });
+  assert.deepEqual(await latest('04-12-2026'), { latestBill: null });
+  assert.deepEqual(await latest('02-12-2026'), { latestBill: { billNumber: '8', billDate: '02-12-2026' } });
+  const previous = await lookup('8', '02-12-2026') as { lines: { qty: number }[]; products: unknown[] };
+  assert.equal(previous.lines[0]?.qty, 2);
+  assert.equal(previous.products.length, 1);
+  assert.equal((await lookup('9', '03-12-2026') as { lines: { qty: number }[] }).lines[0]?.qty, 1);
+  await assert.rejects(() => lookup('9', '02-12-2026'), /not found/);
+  current.bill_mode = 5;
+  await assert.rejects(() => lookup('9', '03-12-2026'), /cancelled/);
 });
 
 test('a second KOT keeps the session, current waiter, canonical price, and kitchen note', async () => {
@@ -705,6 +747,7 @@ test('a second KOT keeps the session, current waiter, canonical price, and kitch
     productVariants: { findMany: async () => [{ id: 2n, product_id: 1n, dine_in_price: 100 }] },
     kotMast: {
       findFirst: async ({ where }: { where: { kot_date: Date } }) => {
+        if ("table_session_id" in where) return {printing:null};
         assert.ok(where.kot_date instanceof Date);
         lookupDate = where.kot_date;
         return { kot_no: '1' };
@@ -748,6 +791,7 @@ test('cancelling a KOT bill returns its stock and resyncs product quantities',as
   const increments:Array<[bigint,number]>=[],qoh:Array<[bigint,number]>=[];let mode=1,isolation:unknown
   const fake={
     $transaction:async(run:(t:unknown)=>Promise<unknown>,options:{isolationLevel?:string})=>(isolation=options?.isolationLevel,run(fake)),
+    kotMast:{findFirst:async()=>null},
     kotBillMast:{findFirst:async({where}:{where:{bill_mode:{not:number}}})=>mode===where.bill_mode.not?null:{id:5n,bill_no:'K7',bill_date:new Date('2026-10-30T06:00:00Z')},update:async({data}:{data:{bill_mode:number}})=>(mode=data.bill_mode,{})},
     kotBillTran:{findMany:async({where}:{where:{bill_no:string}})=>where.bill_no==='K7'?[{product_id:1n,variant_id:2n,qty:3},{product_id:1n,variant_id:4n,qty:1}]:[]},
     productVariants:{updateMany:async({where,data}:{where:{id:bigint},data:{variant_qty:{increment:number}}})=>(increments.push([where.id,data.variant_qty.increment]),{count:1}),aggregate:async()=>({_sum:{variant_qty:12}})},
@@ -893,4 +937,78 @@ test('orders and bills stop once the business day is closed', async () => {
   const payment = [{ paymentModeId: 1, amount: 100 }];
   await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 1, totalAmount: 100, payment }), (e: ApiError) => e.status === 409 && /Day is already closed/.test(e.message));
   await assert.rejects(service.execute('addDirectBillItem', account, { productId: 1, variantId: 2, billType: 2, qty: 1 }), (e: ApiError) => e.status === 409);
+});
+
+test('direct POS save keeps bill, paper-only and automatic KOT paths separate across modes', async () => {
+  for (const mode of [{billType:1},{billType:2},{billType:2,delivery:true}]) {
+    for (const direct of ['bill','kitchen','kot','kds']) {
+      const printing = {direct:direct==='kds'?'kot':direct,kitchen:direct==='kot',customerOrder:false,waiter:false,token:true,copies:2};
+      const lines = [{id:1n, product_id:10n,variant_id:20n,table_session_id:null,qty:2,price:100,amount:200,gst_percentage:0,gst_amount:0,discount_amount:0}];
+      const kots: any[] = [], items: any[] = [];
+      let bills = 0;
+      const db = openDay({
+        $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
+        $queryRaw: async () => [],
+        productControls:{findMany:async()=>[]},
+        kotSettings:{findFirst:async()=>({printing:JSON.stringify(printing),enable_kot:printing.direct==='kot'?1:0})},
+        kotTempTran:{findMany:async()=>lines, deleteMany:async()=>lines.splice(0)},
+        billingSettings:{findFirst:async()=>({exclusive_gst_billing:1,happy_hours:0})},
+        products:{findMany:async()=>[{id:10n,category_id:44n,product_full_name:'Tea'}],updateMany:async()=>({count:1})},
+        productVariants:{findMany:async()=>[],updateMany:async()=>({count:1}),aggregate:async()=>({_sum:{variant_qty:8}})},
+        paymentModes:{findMany:async()=>[{id:1n}]},
+        kotBillMast:{findFirst:async()=>null,create:async()=>({id:BigInt(++bills)})},
+        kotBillTran:{createMany:async()=>({})},kotBillPayments:{createMany:async()=>({})},
+        kotMast:{findFirst:async()=>null,create:async({data}:any)=>{kots.push(data);return {...data,id:3n}}},
+        kotTran:{createMany:async({data}:any)=>items.push(...data),findMany:async()=>items},
+        audits:{create:async()=>({})},
+      });
+      const service = new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient),new Auth());
+      const save = () => service.execute('saveTakeawayBill',account,{...mode,totalAmount:200,payment:[{paymentModeId:1,amount:200}]});
+      const result = await save() as any;
+      assert.deepEqual(result.printing,printing);
+      assert.equal(result.printEvent?.kind, direct==='kot'?'order':direct==='kitchen'?'direct':undefined);
+      if (result.printEvent) assert.equal(result.printEvent.kot.items[0].categoryId,44);
+      await assert.rejects(save(), /No KOT bill items/);
+      assert.equal(bills,1);
+      assert.equal(kots.length,printing.direct==='kot'?1:0);
+      if (kots.length) {
+        assert.equal(kots[0].direct_bill_id,1n);
+        assert.equal(kots[0].table_session_id,undefined);
+        assert.equal(items[0].qty,2);
+        assert.match(kots[0].remarks,mode.delivery ? /Delivery/ : mode.billType===1 ? /Dine In/ : /Take Away/);
+      }
+    }
+  }
+});
+
+test('additions inherit the first KOT policy and print only new quantities despite settings changes', async () => {
+  const printing = { kitchen:true, customerOrder:false, waiter:false, direct:'bill', copies:1, token:false };
+  const previous = {id:5n,kot_id:2n,product_id:1n,variant_id:2n,qty:3};
+  const items:any[] = [previous];
+  const db = openDay({
+    $queryRaw:async()=>[],
+    $transaction:async(run:(tx:unknown)=>Promise<unknown>)=>run(db),
+    kotSettings:{findFirst:async()=>({enable_kot:0,printing:JSON.stringify({...printing,kitchen:false})})},
+    tableSessions:{findFirst:async()=>({id:1n,table_id:9n,waiter_id:3n})},
+    productControls:{findMany:async()=>[]},
+    tables:{findFirst:async()=>({table_name:'T9'})},
+    clientUsers:{findFirst:async()=>({name:'Server'})},
+    products:{findMany:async()=>[{id:1n,product_full_name:'Tea',category_id:4n}]},
+    productVariants:{findMany:async()=>[{id:2n,product_id:1n,dine_in_price:25}]},
+    kotMast:{
+      findFirst:async({where}:any)=>where.table_session_id ? {printing:JSON.stringify(printing)} : {kot_no:'2'},
+      create:async({data}:any)=>({...data,id:3n}),
+    },
+    kotTran:{
+      createMany:async({data}:any)=>items.push(...data),
+      findMany:async({where}:any)=>items.filter(row=>where.kot_id.in.includes(row.kot_id)),
+    },
+  });
+  const service=new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient),new Auth());
+  const result=await service.execute('addMoreItems',account,{
+    tableSessionId:1,items:[{productId:1,variantId:2,qty:2,price:25}],
+  }) as any;
+  assert.deepEqual(result.printEvent.printing,printing);
+  assert.deepEqual(result.printEvent.kot.items.map((item:any)=>item.qty),[2]);
+  assert.equal(previous.qty,3);
 });

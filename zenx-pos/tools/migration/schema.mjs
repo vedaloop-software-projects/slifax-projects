@@ -146,6 +146,11 @@ export function compileSchema(files, extensions = {}) {
   for (const [tableName, patch] of Object.entries(extensions.$patches ?? {})) {
     const table = tables.get(tableName)
     if (!table) throw new Error(`Schema patch references missing table ${tableName}`)
+    for (const name of patch.nullableColumns ?? []) {
+      const column = table.columns.find(item => item.name === name)
+      if (!column) throw new Error(`Missing column ${tableName}.${name}`)
+      column.nullable = true
+    }
     const removedColumns = new Set(patch.removeColumns ?? [])
     const removedIndexes = new Set(patch.removeIndexes ?? [])
     table.columns = table.columns.filter((column) => !removedColumns.has(column.name))

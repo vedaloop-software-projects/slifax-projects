@@ -1,3 +1,4 @@
+import { printingSchema } from '../../models/settings/printing.ts';
 import { z } from 'zod';
 import type { Account, AuthStore } from '../../models/auth/contracts.ts';
 import type { SettingsStore } from '../../models/settings/contracts.ts';
@@ -23,7 +24,10 @@ const hardware = z.object({
   openDrawerAfterSale: z.union([z.literal(0), z.literal(1)]).default(1),
 });
 const billing = z.object({billPrefix:text,billCaption:text,paymentModeId:z.number().int().min(0).safe().default(0),billFormatNumber:text,refundDays:text,discountOnDiscountedItems:flag,companyLogoOnBills:flag,confirmationToPrintBill:flag,askSalesmanCode:flag,happyHours:flag,askQtyWhileAddingItems:flag,printTokenCategoryWise:flag,enableSplitSummary:flag,resetBillNoAfterDayClose:flag,qrCodeInBill:flag,exclusiveGstBilling:flag,allowNegativeInventory:z.coerce.number().int().min(0).max(1).optional(),descriptions:z.array(description).max(20).default([])});
-const kot = z.object({kotPrefix:text,enableKot:flag,enableKds:flag,printKotCategoryWise:flag,enableTakeAway:flag,descriptions:z.array(description).max(20).default([])});
+const printingUpdate = z.object({
+  printingOnly: z.literal(true), printing: printingSchema, enableKot: z.union([z.literal(0), z.literal(1)]),
+}).strict();
+const kot = z.object({printing:printingSchema.nullish(),kotPrefix:text,enableKot:flag,enableKds:flag,printKotCategoryWise:flag,enableTakeAway:flag,descriptions:z.array(description).max(20).default([])});
 const one = z.object({id:z.number().int().positive().safe()});
 const norm = (value:string) => value.toLowerCase().replace(/[^a-z0-9]/g,'');
 
@@ -71,6 +75,7 @@ export class SettingsService {
     const [kot, hardware] = await Promise.all([this.s.getKot(account.client.id), this.s.getHardware(account.client.id)]);
     const routing = hardware.kotPrinterRouting ?? (hardware.kotPrinterPath ? 'separate' : 'off');
     return {
+      ...(kot.printing ? { printing: kot.printing, enableKot: kot.enableKot, receiptPrinterPath: hardware.printerPath } : {}),
       kotFormatNumber: kot.kotFormatNumber ?? 'KOT002',
       kotPrinterRouting: routing,
       kotPrinterPath: routing === 'shared' ? hardware.printerPath : hardware.kotPrinterPath,
@@ -82,6 +87,23 @@ export class SettingsService {
     if (!parsed.success) throw new ApiError(422, 'Invalid KOT format.');
     await this.s.saveKotFormat(account, parsed.data.kotFormatNumber);
   }
-  async saveKot(account:Account,input:unknown){await this.auth(account,'edit','kot');const parsed=kot.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid KOT settings.');this.result(await this.s.saveKot(account,{...parsed.data,descriptions:parsed.data.descriptions.map(item=>({...item,id:item.id===null?null:BigInt(item.id)}))}))}
+  async saveKot(account: Account, input: unknown) {
+    await this.auth(account, 'edit', 'kot');
+    const partial = input && typeof input === 'object' && 'printingOnly' in input;
+    if (partial && !printingUpdate.safeParse(input).success) {
+      throw new ApiError(422, 'Invalid printing settings.');
+    }
+    const parsed = kot.safeParse(input);
+    if (!parsed.success || (!parsed.data.enableKot && parsed.data.printing?.direct === 'kot')) {
+      throw new ApiError(422, 'Invalid KOT settings.');
+    }
+    this.result(await this.s.saveKot(account, {
+      ...parsed.data,
+      ...(partial ? {printingOnly:true} : {}),
+      descriptions: parsed.data.descriptions.map(item => ({
+        ...item, id: item.id === null ? null : BigInt(item.id),
+      })),
+    }));
+  }
   async deleteKot(account:Account,input:unknown){await this.auth(account,'edit','kot');const parsed=one.safeParse(input);if(!parsed.success)throw new ApiError(422,'Invalid description ID.');this.result(await this.s.deleteKotDescription(account,BigInt(parsed.data.id)))}
 }

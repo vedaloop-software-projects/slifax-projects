@@ -882,6 +882,10 @@
     }
   },
   "$patches": {
+    "kot_mast": {
+      "nullableColumns": ["table_id", "table_session_id"],
+      "indexes": [{ "type": "unique", "fields": ["client_id", "direct_bill_id"], "name": "kot_mast_direct_bill" }]
+    },
     "table_sessions": {
       "indexes": [{ "type": "unique", "fields": ["client_id", "request_key"], "name": "table_sessions_client_request_key" }]
     },
@@ -961,7 +965,12 @@
       "attributes": ["@default(2)"]
     }
   ],
+  "kot_mast": [
+    { "name": "printing", "type": "String", "native": "Text", "nullable": true },
+    { "name": "direct_bill_id", "type": "BigInt", "native": "UnsignedBigInt", "nullable": true }
+  ],
   "kot_settings": [
+    { "name": "printing", "type": "String", "native": "Text", "nullable": true },
     { "name": "kot_format_number", "type": "String", "native": "VarChar(16)", "nullable": true }
   ],
   "hardware_settings": [
