@@ -27,7 +27,7 @@ class MemoryStore implements AuthStore {
   constructor(passwordHash: string) {
     this.account = {
       user: { id: 3n, clientId: 7n, name: 'Praveen', mobile: '9876543210', email: 'p@example.com', passwordHash, roleId: 4, updatedAt: null },
-      client: { id: 7n, businessTypeId: 2, businessName: 'Demo Store', logo: null, address: 'Chennai', city: 'Chennai', startDate: new Date('2025-01-01'), endDate: new Date('2030-12-31') },
+      client: { id: 7n, businessTypeId: 4, businessName: 'Demo Store', logo: null, address: 'Chennai', city: 'Chennai', startDate: new Date('2025-01-01'), endDate: new Date('2030-12-31') },
       businessType: 'Retail', roleTitle: 'Admin',
     }
   }
@@ -65,6 +65,32 @@ async function withApi(store: MemoryStore, action: (base: string) => Promise<voi
 }
 
 async function json(response: Response) { return response.json() as Promise<Record<string, any>> }
+
+test('login defaults to retail and checks the app after verifying credentials', async () => {
+  const store = new MemoryStore(await hash('Valid1!', 4))
+  await withApi(store, async base => {
+    const login = (appType?: string, password = 'Valid1!') => fetch(`${base}/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mobileEmail: '9876543210', password, appType }),
+    })
+    const blocked = async (appType: string | undefined, expected: string) => {
+      const response = await login(appType)
+      assert.equal(response.status, 422)
+      const body = await json(response)
+      assert.deepEqual(body.data, { code: 'APP_TYPE_MISMATCH' })
+      assert.ok(body.errors.includes(expected))
+    }
+    await blocked('restaurant', 'Zenx POS Retail')
+    assert.equal((await login('unknown')).status, 422)
+    store.account.client.businessTypeId = 2
+    store.account.businessType = 'Food & Beverage'
+    await blocked(undefined, 'Zenx POS Restaurant')
+    await blocked('retail', 'Zenx POS Restaurant')
+    assert.equal((await json(await login('retail', 'wrong'))).errors, 'Invalid email/mobile or password.')
+    assert.deepEqual(store.audits, [])
+    assert.ok((await json(await login('restaurant'))).data.user.token)
+  })
+})
 
 test('auth routes preserve login/profile/permission contracts and accept Laravel bcrypt hashes', async () => {
   const laravelHash = (await hash('Valid1!', 4)).replace('$2b$', '$2y$')

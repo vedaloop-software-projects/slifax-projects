@@ -12,7 +12,7 @@ import { createApp } from '../../system/app.ts'
 import { createExpenseRouter } from '../router.ts'
 import { ExpenseService } from '../service.ts'
 
-const account: Account = { user: { id: 3n, clientId: 7n, name: 'Admin', mobile: '9876543210', email: 'admin@example.com', passwordHash: null, roleId: 4, updatedAt: null }, client: { id: 7n, businessTypeId: 2, businessName: 'Store', logo: null, address: 'Chennai', city: 'Chennai', startDate: new Date('2025-01-01'), endDate: new Date('2030-12-31') }, businessType: 'Retail', roleTitle: 'Admin' }
+const account: Account = { user: { id: 3n, clientId: 7n, name: 'Admin', mobile: '9876543210', email: 'admin@example.com', passwordHash: null, roleId: 4, updatedAt: null }, client: { id: 7n, businessTypeId: 4, businessName: 'Store', logo: null, address: 'Chennai', city: 'Chennai', startDate: new Date('2025-01-01'), endDate: new Date('2030-12-31') }, businessType: 'Retail', roleTitle: 'Admin' }
 class MemoryAuth implements AuthStore {
   permissions: PermissionRow[] = [{ featureId: 1n, feature: 'Expense', featurePriority: 1, subFeatureId: null, subFeature: null, subFeaturePriority: null, view: 1, add: 1, edit: 1 }]
   async findAccountByLogin(login: string) { return login === account.user.email ? account : null } async findAccountByIdentity(id: bigint, client: bigint) { return id === 3n && client === 7n ? account : null }

@@ -676,11 +676,13 @@ test('KDS item updates persist ticket status for table history', async () => {
 });
 
 test('a second KOT keeps the session, current waiter, canonical price, and kitchen note', async () => {
+  let disabled = false;
   let lookupDate: Date | undefined;
   let savedItem: Record<string, unknown> | undefined;
   let sessionWaiterWrite: bigint | undefined;
   const clientId = account.client.id;
   const database = {
+    productControls: { findMany: async () => disabled ? [{ product_id: 1n }] : [] },
     $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     tableSessions: {
@@ -729,6 +731,10 @@ test('a second KOT keeps the session, current waiter, canonical price, and kitch
   assert.equal(savedItem?.price, 100);
   assert.equal(savedItem?.amount, 200);
   assert.equal(savedItem?.remarks, 'No sugar');
+  disabled = true;
+  await assert.rejects(() => service.execute('addMoreItems', account, {
+    tableSessionId: 1, items: [{ productId: 1, variantId: 2, qty: 1, price: 100 }],
+  }), /KOT is disabled/);
 });
 const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},getKotCustomerDiscount:{customerId:30},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},applyKotItemDiscount:{lineId:2,tableSessionId:null,discountPercentage:10},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
 test('advanced KOT operations validate and enforce server permissions',async()=>{const store=new Store(),service=new KotAdvancedService(store,new Auth());for(const operation of advancedKotOperations)assert.deepEqual(await service.execute(operation,account,valid[operation]),{operation});assert.deepEqual(store.calls,advancedKotOperations)});

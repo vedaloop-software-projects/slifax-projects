@@ -71,6 +71,31 @@ test('POS menu hot key selects the exact active variant and falls back to normal
   assert.equal((await find(true)).variantId, 11);
 });
 
+test('disabled products stay in POS but cannot be selected by KOT menu, hot key or stale cart', async () => {
+  const { PrismaKotStore } = await import('../../../models/kot/prisma-store.ts');
+  const db = {
+    productControls: { findMany: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.equal(where.client_id, 7n);
+      assert.equal(where.kot_required, 0);
+      return [{ product_id: 10n }];
+    } },
+    hotKeysSettings: { findFirst: async () => ({ product_id: 10n, variant_id: 11n }) },
+    products: { findMany: async ({ where }: { where: { id?: { notIn?: bigint[] } } }) =>
+      where.id?.notIn?.includes(10n) ? [] : [{ id: 10n, product_full_name: 'Water' }] },
+    productVariants: { findMany: async () => [{ id: 11n, product_id: 10n }] },
+    unitTypes: { findMany: async () => [] },
+  };
+  const store = new PrismaKotStore(db as never);
+  const service = new KotService(store, new Auth());
+  const filters = { searchStr: null, categoryId: 2, subCategoryId: null };
+  assert.equal((await service.products(account, filters)).length, 1);
+  assert.deepEqual(await service.products(account, { ...filters, kotOnly: true }), []);
+  const search = { ...filters, searchStr: 'W', includeHotKeys: true };
+  assert.equal((await service.products(account, search)).length, 1);
+  assert.deepEqual(await service.products(account, { ...search, kotOnly: true }), []);
+  assert.equal(await store.validItems(db as never, 7n, [{ productId: 10n, variantId: 11n, price: 10, qty: 1, remarks: null }]), false);
+});
+
 test('KOT menu returns product dietary types and variants with mode-specific prices', async () => {
   const { PrismaKotStore } = await import('../../../models/kot/prisma-store.ts');
   const dietaryTypes = ['veg', 'non_veg', 'not_applicable'];

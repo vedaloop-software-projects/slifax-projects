@@ -23,13 +23,16 @@ const account = (isAdmin: number): Account => ({ user: { id: 4n, clientId: 7n, n
 test('routes ordinary users to tenant admins and tenant admins to super admins', async () => {
   const store = new MemoryStore(), service = new PasswordResetRequestService(store)
   store.requester = { type: 'client_user', id: 10n, clientId: 7n, name: 'Cashier', mobile: '9876543210', isAdmin: false }
-  await service.request({ mobile: '9876543210' }); assert.equal(store.assigned, 'tenant_admin')
+  assert.equal(await service.request({ mobile: '9876543210' }), true)
+  assert.equal(store.assigned, 'tenant_admin')
   store.requester = { ...store.requester, isAdmin: true }
   await service.request({ mobile: '9876543210' }); assert.equal(store.assigned, 'super_admin')
 })
 
-test('returns normally for unknown valid mobile numbers to prevent account discovery', async () => {
-  await new PasswordResetRequestService(new MemoryStore()).request({ mobile: '9876543210' })
+test('reports an unknown mobile without creating a request', async () => {
+  const store = new MemoryStore()
+  assert.equal(await new PasswordResetRequestService(store).request({ mobile: '9876543210' }), false)
+  assert.equal(store.assigned, undefined)
 })
 
 test('only a tenant admin can resolve tenant requests and the password is hashed', async () => {
