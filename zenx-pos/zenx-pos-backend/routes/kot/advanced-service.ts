@@ -176,16 +176,17 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
       .regex(/^K\d+$/)
       .max(255),
   }),
-  getKotDayCloseReport: object({ date }),
+  getKotDayCloseReport: object({ date, latestBillOnly: z.boolean().optional() }),
   kotDayClose: object({}),
   kotOveringBill: object({
     billDate: date,
     billNo: z.union([id, z.string().trim().min(1).max(255)]),
   }),
-  getKotPrint: object({
+  getKotPrint: z.union([strictObject({ latest: z.literal(true) }), object({
     billDate: date,
     billNumber: z.union([id, z.string().trim().min(1).max(255)]),
-  }),
+    reprint: z.boolean().optional(),
+  })]),
 };
 const edits = new Set<AdvancedKotOperation>([
   "updateKotItemPreparing",

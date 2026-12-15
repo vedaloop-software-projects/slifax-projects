@@ -1,5 +1,6 @@
 import { lockDining } from "./dining-lock.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
+import { latestReceipt, receiptLabels } from "./receipts/reprint.ts";
 import { groupTaxBreakup } from "../billing/tax-summary.ts";
 import { defaultDiningPolicy } from "./dining-policy.ts";
 import { Prisma, type KotTempTran, type PrismaClient } from "@prisma/client";
@@ -1732,8 +1733,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           };
         });
       case "getKotDayCloseReport": {
-        const d = asDate(x.date),
-          [sales, bills, payments] = await Promise.all([
+        const d = asDate(x.date);
+        if (x.latestBillOnly) return { latestBill: await latestReceipt(this.p, c, d) };
+        const [sales, bills, payments] = await Promise.all([
             this.p.kotBillMast.aggregate({
               where: {
                 client_id: c,
@@ -1831,27 +1833,26 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           { isolationLevel: "Serializable" },
         );
       case "getKotPrint": {
-        const d = asDate(x.billDate),
-          no = String(x.billNumber),
-          [master, lines, payments, settings, descriptions] = await Promise.all(
+        if (x.latest) return latestReceipt(this.p, c);
+        const where = { client_id: c, bill_no: String(x.billNumber), bill_date: range(asDate(x.billDate)) };
+        const current = await this.p.kotBillMast.findFirst({ where });
+        const master = current ?? await this.p.kotPrevBillMast.findFirst({ where });
+        if (!master) throw new Error("KOT bill not found.");
+        if (x.reprint && master.bill_mode === 5) throw new Error("Bill was cancelled and cannot be reprinted.");
+        const [lines, payments, settings, descriptions] = await Promise.all(
             [
-              this.p.kotBillMast.findFirst({
-                where: { client_id: c, bill_no: no, bill_date: range(d) },
-              }),
-              this.p.kotBillTran.findMany({
-                where: { client_id: c, bill_no: no, bill_date: range(d) },
-              }),
-              this.p.kotBillPayments.findMany({
-                where: { client_id: c, bill_no: no, bill_date: range(d) },
-              }),
+              current
+                ? this.p.kotBillTran.findMany({ where, orderBy: { id: "asc" } })
+                : this.p.kotPrevBillTran.findMany({ where, orderBy: { id: "asc" } }),
+              this.p.kotBillPayments.findMany({ where }),
               this.p.billingSettings.findFirst({ where: { client_id: c } }),
               this.p.billingSettingsDescriptions.findMany({
                 where: { client_id: c },
               }),
             ],
           );
-        if (!master) throw new Error("KOT bill not found.");
         return { master, lines, payments, settings, descriptions,
+          ...(x.reprint ? await receiptLabels(this.p, master, lines, payments) : {}),
           taxBreakup: kotTaxBreakup(lines, settings?.exclusive_gst_billing === 1),
         };
       }

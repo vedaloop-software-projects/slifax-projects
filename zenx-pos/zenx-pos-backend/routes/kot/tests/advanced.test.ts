@@ -675,6 +675,39 @@ test('KDS item updates persist ticket status for table history', async () => {
   await assert.rejects(update('updateKotItemReady', 2), /status changed/);
 });
 
+test('reprint defaults to the latest saved bill and looks up a previous bill by tenant, date and number', async () => {
+  const archived = { client_id: 7n, bill_date: new Date('2026-12-02T11:00:00Z'), bill_no: '8', bill_mode: 1 };
+  const current = { ...archived, bill_date: new Date('2026-12-03T11:00:00Z'), bill_no: '9' };
+  const find = (bill: typeof current) => async ({ where }: { where: { client_id: bigint; bill_no?: string; bill_date?: { gte: Date; lt: Date } } }) => {
+    assert.equal(where.client_id, 7n);
+    assert.ok(where.bill_date);
+    if (!where.bill_no) assert.equal((where as { bill_mode?: number }).bill_mode, 1);
+    return (!where.bill_no || where.bill_no === bill.bill_no) && where.bill_date.gte <= bill.bill_date && where.bill_date.lt > bill.bill_date ? bill : null;
+  };
+  const empty = { findMany: async () => [] };
+  const db = {
+    kotBillMast: { findFirst: find(current) }, kotPrevBillMast: { findFirst: find(archived) },
+    kotPrevBillTran: { findMany: async () => [{ product_id: 4n, qty: 2, price: 30 }] },
+    kotBillTran: { findMany: async () => [{ product_id: 4n, qty: 1, price: 30 }] },
+    kotBillPayments: empty, paymentModes: empty, billingSettingsDescriptions: empty,
+    billingSettings: { findFirst: async () => null },
+    products: { findMany: async () => [{ id: 4n, product_full_name: 'Tea' }] },
+  };
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient), new Auth());
+  const lookup = (billNumber: string, billDate: string) => service.execute('getKotPrint', account, { billNumber, billDate, reprint: true });
+  const latest = (date: string) => service.execute('getKotDayCloseReport', account, { date, latestBillOnly: true });
+  assert.deepEqual(await latest('03-12-2026'), { latestBill: { billNumber: '9', billDate: '03-12-2026' } });
+  assert.deepEqual(await latest('04-12-2026'), { latestBill: null });
+  assert.deepEqual(await latest('02-12-2026'), { latestBill: { billNumber: '8', billDate: '02-12-2026' } });
+  const previous = await lookup('8', '02-12-2026') as { lines: { qty: number }[]; products: unknown[] };
+  assert.equal(previous.lines[0]?.qty, 2);
+  assert.equal(previous.products.length, 1);
+  assert.equal((await lookup('9', '03-12-2026') as { lines: { qty: number }[] }).lines[0]?.qty, 1);
+  await assert.rejects(() => lookup('9', '02-12-2026'), /not found/);
+  current.bill_mode = 5;
+  await assert.rejects(() => lookup('9', '03-12-2026'), /cancelled/);
+});
+
 test('a second KOT keeps the session, current waiter, canonical price, and kitchen note', async () => {
   let disabled = false;
   let lookupDate: Date | undefined;
