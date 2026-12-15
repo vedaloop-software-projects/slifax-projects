@@ -124,10 +124,13 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/zenx-pos"
           docker tag zenx-pos:verify "$image:$GITHUB_SHA"
           docker tag zenx-pos:verify "$image:production"
-          docker push "$image:$GITHUB_SHA"
+          # The digest comes from the push itself: RepoDigests also lists the local zenx-pos:verify
+          # name, and its order is not fixed across Docker versions.
+          docker push "$image:$GITHUB_SHA" | tee "$RUNNER_TEMP/push.log"
           docker push "$image:production"
-          image_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")"
-          [[ "$image_ref" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$ ]]
+          digest="$(sed -n 's/^.*digest: \(sha256:[a-f0-9]\{64\}\) size:.*$/\1/p' "$RUNNER_TEMP/push.log" | tail -n 1)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Could not read the pushed image digest."; exit 1; }
+          image_ref="$image@$digest"
           echo "image_ref=$image_ref" >> "$GITHUB_OUTPUT"
           echo "### Production image" >> "$GITHUB_STEP_SUMMARY"
           echo "\`$image_ref\`" >> "$GITHUB_STEP_SUMMARY"

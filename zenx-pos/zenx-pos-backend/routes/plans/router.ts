@@ -3,7 +3,7 @@ import { authenticate, type AuthenticatedLocals } from '../../middlewares/auth/a
 import type { AdminIdentity, AdminStore } from '../../models/admin/contracts.ts'
 import type { PlanModule } from '../../models/plans/contracts.ts'
 import { cookieValue, readAdminSession } from '../admin/session.ts'
-import { ApiError, type AuthService } from '../auth/service.ts'
+import { ApiError, isRestaurantBusinessType, RESTAURANT_ACCOUNT_MESSAGE, type AuthService } from '../auth/service.ts'
 import type { PlanService } from './service.ts'
 
 const wrap = (handler: RequestHandler): RequestHandler => (request, response, next) => { Promise.resolve(handler(request, response, next)).catch(next) }
@@ -22,7 +22,14 @@ export function createPlanRouter(auth: AuthService, plans: PlanService) {
     const { display, plans: list } = await plans.catalog()
     response.set('Cache-Control', 'public, max-age=300').json({ success: true, message: 'Plans fetched.', data: list, display })
   }))
-  router.get('/plans/current', authenticate(auth), wrap(async (_request, response) => {
+  router.get('/plans/current', authenticate(auth), wrap(async (request, response) => {
+    // Only the retail app asks for the current plan, so a restaurant account asking for it is
+    // signed in to the retail app (builds that send no app name at login): end that session.
+    // The retail app treats the 401 as signed out and shows the message on Login.
+    if (isRestaurantBusinessType(account(response).businessType) && request.query.app !== 'restaurant') {
+      await auth.logout(account(response))
+      throw new ApiError(401, RESTAURANT_ACCOUNT_MESSAGE, { code: 'WRONG_APP', app: 'restaurant' })
+    }
     response.set('Cache-Control', 'no-store').json({ success: true, message: 'Plan fetched.', data: await plans.overview(account(response)) })
   }))
   router.post('/plans/request', authenticate(auth), wrap(async (request, response) => {
