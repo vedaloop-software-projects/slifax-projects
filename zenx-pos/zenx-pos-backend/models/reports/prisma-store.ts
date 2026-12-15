@@ -125,7 +125,13 @@ export class PrismaReportStore implements ReportStore {
     } satisfies Prisma.KotBillMastFindManyArgs
     type OpenOrder = { id: bigint; date: Date | null; amount: Prisma.Decimal }
     type Collection = { paymentModeId: bigint; paymentMode: string | null; amount: Prisma.Decimal }
-    const [current, archived, dineInOpen, takeAwayOpen, currentRecent, archivedRecent, collections] = await this.prisma.$transaction([
+    const [kotCounts, current, archived, dineInOpen, takeAwayOpen, currentRecent, archivedRecent, collections] = await this.prisma.$transaction([
+      // Count tickets once, including multiple KOTs for the same table session.
+      this.prisma.kotMast.groupBy({
+        by: ['kot_status'],
+        where: { client_id: clientId, created_at: { gte: start, lte: end }, table_session_id: { gt: 0n }, kot_status: { in: [1, 2, 3, 4] } },
+        _count: { _all: true },
+      }),
       this.prisma.kotBillMast.groupBy(billGroups),
       this.prisma.kotPrevBillMast.groupBy(billGroups),
       this.prisma.$queryRaw<OpenOrder[]>`
@@ -184,6 +190,11 @@ export class PrismaReportStore implements ReportStore {
       status: bill.bill_mode === 5 ? 'Cancelled' as const : 'Completed' as const,
     }))
     const activeOrders = [...openOrders(dineInOpen, 'Dine In'), ...openOrders(takeAwayOpen, 'Take Away')]
+    const dineInKots = { pending: 0, completed: 0 }
+    for (const group of kotCounts) {
+      // Ready orders remain pending until served.
+      dineInKots[group.kot_status === 4 ? 'completed' : 'pending'] += group._count._all
+    }
     return {
       paymentSummary: collections.map(row => ({
         paymentModeId: safe(row.paymentModeId),
@@ -192,6 +203,7 @@ export class PrismaReportStore implements ReportStore {
       })),
       dineIn,
       takeAway,
+      dineInKots,
       active: {
         dineInCount: dineInOpen.length,
         takeAwayCount: takeAwayOpen.length,

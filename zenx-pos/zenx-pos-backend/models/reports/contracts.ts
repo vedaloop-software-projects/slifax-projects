@@ -167,6 +167,7 @@ export type DashboardData = {
   restaurant?: {
     dineIn: { count: number; amount: number }
     takeAway: { count: number; amount: number }
+    dineInKots: { pending: number; completed: number }
     active: { dineInCount: number; takeAwayCount: number; amount: number }
     recentOrders: Array<{ id: string; reference: string; name: string; date: string; amount: number; status: 'Active' | 'Completed' | 'Cancelled' }>
   }

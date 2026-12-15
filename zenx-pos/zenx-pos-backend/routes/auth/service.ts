@@ -20,7 +20,9 @@ export class ApiError extends Error {
 }
 
 const optionalText = (limit: number) => z.preprocess(value => typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : null, z.string().nullable())
+const foodAndBeverageTypeId = 2
 const loginSchema = z.object({
+  appType: z.enum(['retail', 'restaurant']).default('retail'),
   mobileEmail: z.string().trim().min(1).max(255),
   password: z.string().min(1).max(128),
   // Older app builds send no device details; they share one 'unknown' device slot.
@@ -161,6 +163,11 @@ export class AuthService {
     const account = await this.store.findAccountByLogin(parsed.data.mobileEmail)
     if (!account?.user.passwordHash || !await compare(parsed.data.password, normalizeLaravelHash(account.user.passwordHash))) {
       throw new ApiError(422, 'Invalid email/mobile or password.')
+    }
+    const requiredApp = account.client.businessTypeId === foodAndBeverageTypeId ? 'restaurant' : 'retail'
+    if (parsed.data.appType !== requiredApp) {
+      const appName = requiredApp === 'restaurant' ? 'Restaurant' : 'Retail'
+      throw new ApiError(422, `Please use the Zenx POS ${appName} app to sign in with this email or mobile number.`, { code: 'APP_TYPE_MISMATCH' })
     }
     const [permissions, purchaseAccess, aiEnabled] = await Promise.all([this.store.listPermissions(account.user.clientId, account.user.roleId), this.purchaseAccess(account), this.aiEnabled(account)])
     if (permissions.length === 0 && Object.keys(purchaseAccess).length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')

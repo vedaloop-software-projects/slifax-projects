@@ -1,4 +1,5 @@
 import { lockDining } from "./dining-lock.ts";
+import { disabledKotProducts } from "./product-controls.ts";
 import { groupTaxBreakup } from "../billing/tax-summary.ts";
 import { defaultDiningPolicy } from "./dining-policy.ts";
 import { Prisma, type KotTempTran, type PrismaClient } from "@prisma/client";
@@ -796,6 +797,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               keys = items.map((i) => `${i.productId}:${i.variantId}`);
             if (new Set(keys).size !== keys.length)
               throw new Error("Duplicate products are not allowed.");
+            if ((await disabledKotProducts(t, c, items.map(item => BigInt(item.productId)))).length)
+              throw new Error("KOT is disabled for a selected product. Remove it or use POS Billing.");
             const products = await t.products.findMany({
                 where: {
                   client_id: c,

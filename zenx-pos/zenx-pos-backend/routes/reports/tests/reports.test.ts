@@ -477,6 +477,16 @@ test('restaurant dashboard uses KOT totals and keeps the retail response unchang
   const none = { findMany: async () => [] }
   let restaurantQueries = 0
   const fake = {
+    kotMast: {
+      groupBy: async ({ where, by }: { where: Record<string, unknown>; by: string[] }) => {
+        assert.deepEqual(by, ['kot_status'])
+        assert.deepEqual(where, {
+          client_id: 7n, table_session_id: { gt: 0n }, kot_status: { in: [1, 2, 3, 4] },
+          created_at: { gte: new Date('2026-10-29T18:30:00Z'), lte: new Date('2026-10-30T18:29:59.999Z') },
+        })
+        return [1, 2, 3, 4].map(kot_status => ({ kot_status, _count: { _all: kot_status } }))
+      },
+    },
     $queryRaw: async (query: { sql: string } | TemplateStringsArray) => {
       const sql = 'sql' in query ? query.sql : query.join('?')
       if (sql.includes('FROM table_sessions')) return [{ id: 4n, date: now, amount: 300 }]
@@ -515,6 +525,7 @@ test('restaurant dashboard uses KOT totals and keeps the retail response unchang
   assert.deepEqual(restaurant.restaurant?.dineIn, { count: 12, amount: 1200 })
   assert.deepEqual(restaurant.restaurant?.takeAway, { count: 3, amount: 450 })
   assert.deepEqual(restaurant.restaurant?.active, { dineInCount: 1, takeAwayCount: 1, amount: 425 })
+  assert.deepEqual(restaurant.restaurant?.dineInKots, { pending: 6, completed: 4 })
   assert.deepEqual(restaurant.restaurant?.recentOrders.map(order => order.status), ['Active', 'Active', 'Cancelled'])
 })
 

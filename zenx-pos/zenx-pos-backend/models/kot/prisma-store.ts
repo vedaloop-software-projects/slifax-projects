@@ -1,5 +1,6 @@
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
 import { findActiveWaiter } from "./waiter.ts";
+import { disabledKotProducts } from "./product-controls.ts";
 import { lockDining, occupiedSessions } from "./dining-lock.ts";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { businessCalendarDay, businessDayRange } from "../system/business-time.ts";
@@ -15,7 +16,7 @@ export class PrismaKotStore implements KotStore {
   constructor(p: PrismaClient) {
     this.p = p;
   }
-  async categories(c: bigint, l: number) {
+  async categories(c: bigint, l: number, kotOnly = false) {
     const rows = await this.p.categories.findMany({
         where: { client_id: c, status: 1, trash: 0 },
         orderBy: { category_name: "asc" },
@@ -36,6 +37,10 @@ export class PrismaKotStore implements KotStore {
       SELECT p.category_id AS categoryId, COUNT(*) AS productCount
       FROM products p
       WHERE p.client_id = ${c} AND p.status = 1 AND p.trash = 0
+        AND (${kotOnly ? 1 : 0} = 0 OR NOT EXISTS (
+          SELECT 1 FROM product_controls pc
+          WHERE pc.client_id = p.client_id AND pc.product_id = p.id AND pc.kot_required = 0
+        ))
         AND EXISTS (
           SELECT 1 FROM product_variants v
           WHERE v.product_id = p.id AND v.client_id = p.client_id
@@ -68,21 +73,23 @@ export class PrismaKotStore implements KotStore {
   }
   async products(
     c: bigint,
-    f: { search?: string; categoryId?: bigint; subCategoryId?: bigint; includeHotKeys?: boolean },
+    f: { search?: string; categoryId?: bigint; subCategoryId?: bigint; includeHotKeys?: boolean; kotOnly?: boolean },
     l: number,
   ) {
+    const disabled = f.kotOnly ? await disabledKotProducts(this.p, c) : [];
     if (f.includeHotKeys && f.search) {
       const hotKey = await this.p.hotKeysSettings.findFirst({
         where: { client_id: c, short_key: f.search, status: 1 },
         select: { product_id: true, variant_id: true },
       });
-      if (hotKey) {
+      if (hotKey && !disabled.includes(hotKey.product_id)) {
         const match = await this.menuProducts(c, { id: hotKey.product_id }, 1, hotKey.variant_id);
         if (match.rows.length) return match;
       }
     }
 
     return this.menuProducts(c, {
+      ...(disabled.length ? { id: { notIn: disabled } } : {}),
       ...(f.categoryId ? { category_id: f.categoryId } : {}),
       ...(f.subCategoryId ? { sub_category_id: f.subCategoryId } : {}),
       ...(f.search
@@ -718,7 +725,8 @@ export class PrismaKotStore implements KotStore {
   async validItems(db: Db, c: bigint, items: KotItem[]) {
     const ps = [...new Set(items.map((x) => x.productId))],
       vs = [...new Set(items.map((x) => x.variantId))],
-      [products, variants] = await Promise.all([
+      [disabled, products, variants] = await Promise.all([
+        disabledKotProducts(db, c, ps),
         db.products.findMany({
           where: { client_id: c, id: { in: ps }, status: 1, trash: 0 },
         }),
@@ -727,6 +735,7 @@ export class PrismaKotStore implements KotStore {
         }),
       ]);
     return (
+      disabled.length === 0 &&
       products.length === ps.length &&
       variants.length === vs.length &&
       items.every((x) =>

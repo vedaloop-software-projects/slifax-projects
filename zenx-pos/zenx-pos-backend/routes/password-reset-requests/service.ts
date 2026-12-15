@@ -20,7 +20,9 @@ export class PasswordResetRequestService {
     const parsed = mobileSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Enter a valid 10-digit mobile number.')
     const requester = await this.store.findRequester(parsed.data.mobile)
-    if (requester) await this.store.createOrRefresh(requester, requester.type === 'admin' || requester.isAdmin ? 'super_admin' : 'tenant_admin', this.now())
+    if (!requester) return false
+    await this.store.createOrRefresh(requester, requester.type === 'admin' || requester.isAdmin ? 'super_admin' : 'tenant_admin', this.now())
+    return true
   }
 
   async tenantList(account: Account) {
