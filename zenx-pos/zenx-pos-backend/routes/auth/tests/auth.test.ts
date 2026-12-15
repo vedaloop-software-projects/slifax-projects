@@ -309,7 +309,7 @@ test('contract days are counted on the store calendar from the server clock', as
   assert.equal(login.user.contract.daysLeft, -1)
 })
 
-test('restaurant accounts cannot sign in from the retail app; the restaurant app and older builds are unchanged', async () => {
+test('legacy app field preserves WRONG_APP and missing app defaults to retail', async () => {
   const store = new MemoryStore(await hash('Valid1!', 4))
   store.account.businessType = 'Food & Beverage'
   await withApi(store, async (base) => {
@@ -323,8 +323,11 @@ test('restaurant accounts cannot sign in from the retail app; the restaurant app
     // A wrong password never reveals the account type.
     assert.equal((await login({ password: 'wrong', app: 'retail' })).status, 422)
     assert.equal((await login({ password: 'Valid1!', app: 'restaurant' })).status, 200)
-    assert.equal((await login({ password: 'Valid1!' })).status, 200)
+    assert.equal((await login({ password: 'Valid1!' })).status, 422)
+    assert.equal((await login({ password: 'Valid1!', app: 'retail', appType: 'restaurant' })).status, 422)
     store.account.businessType = 'Retail Stores'
+    assert.equal((await login({ password: 'Valid1!' })).status, 200)
+    assert.equal((await login({ password: 'Valid1!', app: 'restaurant' })).status, 403)
     assert.equal((await login({ password: 'Valid1!', app: 'retail' })).status, 200)
   })
 })
