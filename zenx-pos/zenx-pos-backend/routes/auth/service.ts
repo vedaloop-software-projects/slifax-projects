@@ -31,8 +31,17 @@ const loginSchema = z.object({
   // Builds released before 05-11-2026 send the device's zone. It is accepted so they can
   // still log in, and never used.
   timeZone: optionalText(64),
+  // Which app is signing in. The retail app sends 'retail'; the restaurant app and older
+  // retail builds send nothing and are not checked.
+  app: z.preprocess(value => typeof value === 'string' ? value.trim().toLowerCase() : undefined, z.enum(['retail', 'restaurant']).optional().catch(undefined)),
 })
 const alertResponseSchema = z.object({ alertId: z.coerce.number().int().positive().safe(), response: z.enum(['me', 'not_me', 'dismissed']) })
+
+// Food & Beverage is the restaurant business type; restaurants use the restaurant app.
+export function isRestaurantBusinessType(name: string | null | undefined) {
+  const value = name?.trim().toLowerCase() ?? ''
+  return value === 'food & beverage' || value.includes('restaurant')
+}
 
 export type LoginContext = { ip?: string | null }
 
@@ -161,6 +170,9 @@ export class AuthService {
     const account = await this.store.findAccountByLogin(parsed.data.mobileEmail)
     if (!account?.user.passwordHash || !await compare(parsed.data.password, normalizeLaravelHash(account.user.passwordHash))) {
       throw new ApiError(422, 'Invalid email/mobile or password.')
+    }
+    if (parsed.data.app === 'retail' && isRestaurantBusinessType(account.businessType)) {
+      throw new ApiError(403, 'This is a restaurant account. Please sign in with the ZenxPOS Restaurant app.', { code: 'WRONG_APP', app: 'restaurant' })
     }
     const [permissions, purchaseAccess, aiEnabled] = await Promise.all([this.store.listPermissions(account.user.clientId, account.user.roleId), this.purchaseAccess(account), this.aiEnabled(account)])
     if (permissions.length === 0 && Object.keys(purchaseAccess).length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')
