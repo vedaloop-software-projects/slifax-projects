@@ -106,3 +106,28 @@ test('super admin adds, edits and deletes plans; the public list follows', async
     assert.equal((await send('PUT', '/admin/plans/99', pro)).status, 404)
   } finally { server.close() }
 })
+
+test('a restaurant account asking for its plan is signed out of the retail app; retail accounts get the plan', async () => {
+  let signedIn = account(1n)
+  const loggedOut: Account[] = []
+  const auth = {
+    authenticate: async () => signedIn,
+    clock: () => ({ serverTime: '2026-12-15T06:00:00.000Z', timeZone: 'Asia/Kolkata' }),
+    logout: async (who: Account) => { loggedOut.push(who) },
+  } as unknown as AuthService
+  const app = express()
+  app.use(createPlanRouter(auth, new PlanService(new MemoryPlans())))
+  const server = app.listen(0), base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  try {
+    assert.equal((await fetch(`${base}/plans/current`)).status, 200)
+    signedIn = { ...account(1n), businessType: 'Food & Beverage' }
+    const refused = await fetch(`${base}/plans/current`)
+    assert.equal(refused.status, 401)
+    const body = await refused.json()
+    assert.equal(body.errors, 'This is a restaurant account. Please sign in with the ZenxPOS Restaurant app.')
+    assert.equal(body.data.code, 'WRONG_APP')
+    assert.deepEqual(loggedOut, [signedIn])
+    // A restaurant app that names itself is answered normally.
+    assert.equal((await fetch(`${base}/plans/current?app=restaurant`)).status, 200)
+  } finally { server.close() }
+})
