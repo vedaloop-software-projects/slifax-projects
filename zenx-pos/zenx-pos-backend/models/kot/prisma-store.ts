@@ -1,6 +1,6 @@
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
 import { findActiveWaiter } from "./waiter.ts";
-import { disabledKotProducts } from "./product-controls.ts";
+import { disabledKotProducts } from "./menu/product-controls.ts";
 import { lockDining, occupiedSessions } from "./dining-lock.ts";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { businessCalendarDay, businessDayRange } from "../system/business-time.ts";

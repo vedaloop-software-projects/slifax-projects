@@ -1,5 +1,5 @@
 import { lockDining } from "./dining-lock.ts";
-import { disabledKotProducts } from "./product-controls.ts";
+import { disabledKotProducts } from "./menu/product-controls.ts";
 import { groupTaxBreakup } from "../billing/tax-summary.ts";
 import { defaultDiningPolicy } from "./dining-policy.ts";
 import { Prisma, type KotTempTran, type PrismaClient } from "@prisma/client";
