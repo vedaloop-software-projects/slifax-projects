@@ -282,3 +282,23 @@ test('contract days are counted on the store calendar from the server clock', as
   assert.equal(login.user.renewalRequired, true)
   assert.equal(login.user.contract.daysLeft, -1)
 })
+
+test('restaurant accounts cannot sign in from the retail app; the restaurant app and older builds are unchanged', async () => {
+  const store = new MemoryStore(await hash('Valid1!', 4))
+  store.account.businessType = 'Food & Beverage'
+  await withApi(store, async (base) => {
+    const login = (body: Record<string, unknown>) => fetch(`${base}/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mobileEmail: 'p@example.com', ...body }) })
+    const blocked = await login({ password: 'Valid1!', app: 'retail' })
+    assert.equal(blocked.status, 403)
+    const blockedBody = await json(blocked)
+    assert.equal(blockedBody.data.code, 'WRONG_APP')
+    assert.equal(blockedBody.errors, 'This is a restaurant account. Please sign in with the ZenxPOS Restaurant app.')
+    assert.deepEqual(store.audits, [])
+    // A wrong password never reveals the account type.
+    assert.equal((await login({ password: 'wrong', app: 'retail' })).status, 422)
+    assert.equal((await login({ password: 'Valid1!', app: 'restaurant' })).status, 200)
+    assert.equal((await login({ password: 'Valid1!' })).status, 200)
+    store.account.businessType = 'Retail Stores'
+    assert.equal((await login({ password: 'Valid1!', app: 'retail' })).status, 200)
+  })
+})
