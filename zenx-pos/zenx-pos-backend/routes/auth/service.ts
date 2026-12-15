@@ -43,6 +43,8 @@ export function isRestaurantBusinessType(name: string | null | undefined) {
   return value === 'food & beverage' || value.includes('restaurant')
 }
 
+export const RESTAURANT_ACCOUNT_MESSAGE = 'This is a restaurant account. Please sign in with the ZenxPOS Restaurant app.'
+
 export type LoginContext = { ip?: string | null }
 
 const passwordSchema = z.object({
@@ -172,7 +174,7 @@ export class AuthService {
       throw new ApiError(422, 'Invalid email/mobile or password.')
     }
     if (parsed.data.app === 'retail' && isRestaurantBusinessType(account.businessType)) {
-      throw new ApiError(403, 'This is a restaurant account. Please sign in with the ZenxPOS Restaurant app.', { code: 'WRONG_APP', app: 'restaurant' })
+      throw new ApiError(403, RESTAURANT_ACCOUNT_MESSAGE, { code: 'WRONG_APP', app: 'restaurant' })
     }
     const [permissions, purchaseAccess, aiEnabled] = await Promise.all([this.store.listPermissions(account.user.clientId, account.user.roleId), this.purchaseAccess(account), this.aiEnabled(account)])
     if (permissions.length === 0 && Object.keys(purchaseAccess).length === 0) throw new ApiError(422, 'No menu access assigned. Contact store admin.')
