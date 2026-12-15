@@ -1,4 +1,4 @@
-import { sessionPrinting, orderPrint, printLines } from './printing.ts';
+import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
 import { readPrinting } from '../settings/printing.ts';
 import { lockDining } from "./dining-lock.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
