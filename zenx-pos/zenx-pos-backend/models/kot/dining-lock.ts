@@ -1,4 +1,4 @@
-﻿import { Prisma, type PrismaClient } from "@prisma/client";
+﻿import type { Prisma, PrismaClient } from "@prisma/client";
 
 export type DiningDatabase = PrismaClient | Prisma.TransactionClient;
 
@@ -8,11 +8,6 @@ export async function lockDining(db: DiningDatabase, clientId: bigint) {
 }
 
 export function occupiedSessions(): Prisma.TableSessionsWhereInput {
-  return {
-    OR: [
-      { session_status: 1, checkout_time: null },
-      { session_status: 2, NOT: { dining_policy: { equals: Prisma.DbNull } }, cleaned_at: null },
-    ],
-  };
+  return { session_status: 1, checkout_time: null };
 }
 
