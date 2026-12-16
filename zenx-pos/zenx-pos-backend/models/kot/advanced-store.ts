@@ -607,9 +607,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           throw new Error("Payment is required.");
         if (Math.abs(num(x.totalAmount) - total) > 0.011)
           throw new Error("Bill totals changed; refresh and retry.");
-        if (
-          Math.abs(payments.reduce((s, v) => s + v.amount, 0) - total) > 0.011
-        )
+        const paid = payments.reduce((sum, payment) => sum + payment.amount, 0);
+        if (table ? cents(paid) !== cents(total) : Math.abs(paid - total) > 0.011)
           throw new Error("Payment total must equal bill total.");
         const now = new Date(),
           last = await t.kotBillMast.findFirst({

@@ -29,6 +29,8 @@ test('KOT format is saved independently and is available to KOT viewers', () => 
   const read = async () => (await (await get(base, 'getKotPrintSettings', token)).json()).data;
   assert.deepEqual(await read(), { kotFormatNumber: 'KOT002', kotPrinterRouting: 'separate', kotPrinterPath: '1234:5678' });
   assert.equal((await post(base, 'addHardwareSettings', token, { kotPrinterRouting: 'shared' })).status, 422);
+  assert.equal((await post(base, 'addHardwareSettings', token, { kotPrinterRouting: 'separate' })).status, 422);
+  assert.equal((await post(base, 'addHardwareSettings', token, { kotPrinterRouting: 'category' })).status, 200);
   assert.equal((await post(base, 'addHardwareSettings', token, { kotPrinterRouting: 'shared', printerPath: 'USB1', billItemGrouping: 'category' })).status, 200);
   assert.equal(store.savedHardware?.billItemGrouping, 'category');
   store.hardware = store.savedHardware!;
