@@ -55,7 +55,7 @@ const productOfferGifts = z.array(strictObject({
 const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   addMoreItems: object({
     tableSessionId: id,
-    waiterId: id.optional(),
+    waiterId: id.nullable().optional(),
     items: z.array(item).min(1).max(100),
     remarks: nullable,
   }),
@@ -92,6 +92,8 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
     billBuster: billBuster.optional(),
   }),
   getKotComplimentary: strictObject({
+    couponCode: couponCode.optional(),
+    billBuster: billBuster.optional(),
     billType: z.union([z.literal(1), z.literal(2)]),
     tableSessionId: id.optional(),
     customerId: id.optional(),
@@ -144,6 +146,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
     })
     .refine((v) => v.qty > 0 || v.replaceQuantity === true),
   saveTakeawayBill: strictObject({
+    waiterId: id.optional(),
     delivery: z.literal(true).optional(),
     billType: z.union([z.literal(1), z.literal(2)]),
     productOfferGifts,

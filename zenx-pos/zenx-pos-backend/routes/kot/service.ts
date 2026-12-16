@@ -499,10 +499,10 @@ export class KotService {
 
   async assignWaiter(a: Account, b: unknown) {
     await this.auth(a, "edit", "salesbilling");
-    const parsed = z.object({ tableSessionId: id, waiterId: id }).safeParse(b);
+    const parsed = z.object({ tableSessionId: id, waiterId: id.nullable() }).safeParse(b);
     if (!parsed.success) throw new ApiError(422, "Invalid waiter assignment.");
     if (!this.s.assignWaiter) throw new ApiError(501, "Waiter assignment is unavailable.");
-    result(await this.s.assignWaiter(a, BigInt(parsed.data.tableSessionId), BigInt(parsed.data.waiterId)));
+    result(await this.s.assignWaiter(a, BigInt(parsed.data.tableSessionId), parsed.data.waiterId === null ? null : BigInt(parsed.data.waiterId)));
   }
   async assignCustomer(a: Account, b: unknown) {
     await this.auth(a, "edit", "salesbilling");

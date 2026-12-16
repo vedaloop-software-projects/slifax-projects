@@ -351,11 +351,39 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     return priceKotAutomaticOffers(this.p, a.client.id, priced, settings);
   }
 
+  // Preview and checkout must use the same discounted lines for complimentary eligibility.
+  private async priceCheckoutOffers(
+    db: Prisma.TransactionClient,
+    clientId: bigint,
+    rows: KotTempTran[],
+    x: Record<string, unknown>,
+    exclusive: boolean,
+    customer: Parameters<typeof priceKotCoupon>[5],
+  ) {
+    if (x.couponCode && (x.billBuster || rows.some(row => row.coupon_id)))
+      throw new Error("Coupon cannot be combined with another offer.");
+    const coupon = x.couponCode
+      ? await priceKotCoupon(db, clientId, str(x.couponCode), rows, exclusive, customer)
+      : null;
+    const billBuster = x.billBuster
+      ? await applyKotBillBuster(db, clientId, rows, x.billBuster as BillBusterSelection, exclusive)
+      : null;
+    const lines = coupon?.lines ?? billBuster?.lines ?? rows;
+    const subtotal = lines.reduce((sum, row) => sum + Number(row.amount), 0);
+    const discount = lines.reduce((sum, row) => sum + Number(row.discount_amount), 0);
+    const tax = lines.reduce((sum, row) => sum + Number(row.gst_amount), 0);
+    const gross = Math.round((subtotal - discount + (exclusive ? tax : 0) +
+      num(x.additionalCharges) + num(x.roundOffValue)) * 1000) / 1000;
+    return { coupon, billBuster, lines, subtotal, discount, tax, gross };
+  }
+
   private async save(a: Account, x: Record<string, unknown>, table: boolean) {
     return this.p.$transaction(
       async (t) => {
         const config = table ? null : await sessionPrinting(t, a.client.id);
         const direct = readPrinting(config?.raw);
+        const directWaiter = !table && x.waiterId != null ? await findActiveWaiter(t, a.client.id, big(x.waiterId)) : null;
+        if (!table && x.waiterId != null && !directWaiter) throw new Error("Invalid waiter.");
         const autoKot = direct?.direct === 'kot' && !config?.disabled;
         if (table || autoKot) await lockDining(t, a.client.id);
         let rows = await t.kotTempTran.findMany({
@@ -500,27 +528,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           );
           rows = priced.lines;
         }
-        const subtotal = rows.reduce((s, r) => s + Number(r.amount), 0),
-          discount = rows.reduce((s, r) => s + Number(r.discount_amount), 0),
-          tax = rows.reduce((s, r) => s + Number(r.gst_amount), 0),
-          charges = num(x.additionalCharges),
-          roundOff = num(x.roundOffValue),
-          gross =
-            Math.round(
-              (subtotal -
-                discount +
-                (settings?.exclusive_gst_billing === 1 ? tax : 0) +
-                charges +
-                roundOff) *
-                1000,
-            ) / 1000;
-        if (
-          x.couponCode &&
-          (x.complimentary || x.billBuster || rows.some((row) => row.coupon_id))
-        )
-          throw new Error("Coupon cannot be combined with another offer.");
-        if (x.complimentary && x.billBuster)
-          throw new Error("Choose either Bill Buster or Complimentary.");
+        const charges = num(x.additionalCharges), roundOff = num(x.roundOffValue);
+        const { coupon, billBuster, lines, subtotal, discount: savedDiscount, tax: savedTax, gross } =
+          await this.priceCheckoutOffers(t, a.client.id, rows, x, settings?.exclusive_gst_billing === 1, customerPricing);
         if (x.complimentary && Math.abs(roundOff) > 0.005)
           throw new Error("Invalid round-off for complimentary checkout.");
         const complimentary = x.complimentary
@@ -530,7 +540,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               await complimentaryOffers(
                 t,
                 a.client.id,
-                rows,
+                lines,
                 table ? 1 : num(x.billType),
                 cents(gross),
                 settings?.exclusive_gst_billing === 1,
@@ -538,78 +548,38 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               x.complimentary as ComplimentarySelection,
             )
           : null;
-        const billBuster = x.billBuster
-          ? await applyKotBillBuster(
-              t,
-              a.client.id,
-              rows,
-              x.billBuster as BillBusterSelection,
-              settings?.exclusive_gst_billing === 1,
-            )
-          : null;
-        const offer = complimentary ?? billBuster;
-        const coupon = x.couponCode
-          ? await priceKotCoupon(
-              t,
-              a.client.id,
-              str(x.couponCode),
-              rows,
-              settings?.exclusive_gst_billing === 1,
-              customerPricing,
-            )
-          : null;
         const gift = complimentary?.addedItem;
         const gifts = [
           ...productGifts,
-          ...(gift
-            ? [{ ...gift, freeQty: gift.quantity }]
-            : (billBuster?.gifts ?? [])),
+          ...(billBuster?.gifts ?? []),
+          ...(gift ? [{ ...gift, freeQty: gift.quantity }] : []),
         ];
+        const billWaiterId = session?.waiter_id ?? directWaiter?.id ?? null;
         const billedRows = [
-          ...(coupon?.lines ?? billBuster?.lines ?? rows),
+          ...lines,
           ...gifts.map((item) => ({
             product_id: BigInt(item.productId),
             variant_id: BigInt(item.variantId),
             qty: item.freeQty,
             price: 0,
-            waiter_id: session?.waiter_id ?? a.user.id,
+            waiter_id: billWaiterId,
             discount_percentage: 0,
             discount_amount: 0,
             gst_percentage: 0,
             gst_amount: 0,
           })),
         ];
-        const savedDiscount =
-          billBuster || coupon
-            ? billedRows.reduce(
-                (sum, row) => sum + Number(row.discount_amount),
-                0,
-              )
-            : discount;
-        const savedTax =
-          billBuster || coupon
-            ? billedRows.reduce((sum, row) => sum + Number(row.gst_amount), 0)
-            : tax;
-        const total = coupon
-          ? Math.round(
-              (subtotal -
-                savedDiscount +
-                (settings?.exclusive_gst_billing === 1 ? savedTax : 0) +
-                charges +
-                roundOff) *
-                1000,
-            ) / 1000
-          : offer
-            ? (cents(gross) - cents(offer.amount)) / 100
-            : gross;
+        const total = complimentary || billBuster
+          ? (cents(gross) - cents(complimentary?.amount ?? 0)) / 100
+          : gross;
+        if (total < 0) throw new Error("Complimentary exceeds the remaining bill amount.");
         if (!billedRows.length) throw new Error("No KOT bill items found.");
-        if (!payments.length && (!(offer || coupon) || Math.abs(total) > 0.005))
+        if (!payments.length && (!(complimentary || billBuster || coupon) || Math.abs(total) > 0.005))
           throw new Error("Payment is required.");
         if (Math.abs(num(x.totalAmount) - total) > 0.011)
           throw new Error("Bill totals changed; refresh and retry.");
-        if (
-          Math.abs(payments.reduce((s, v) => s + v.amount, 0) - total) > 0.011
-        )
+        const paid = payments.reduce((sum, payment) => sum + payment.amount, 0);
+        if (table ? cents(paid) !== cents(total) : Math.abs(paid - total) > 0.011)
           throw new Error("Payment total must equal bill total.");
         const now = new Date(),
           last = await t.kotBillMast.findFirst({
@@ -631,7 +601,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             bill_type: table ? 0 : x.delivery ? 3 : num(x.billType),
             table_session_id: session?.id ?? null,
             table_id: session?.table_id ?? null,
-            waiter_id: session?.waiter_id ?? a.user.id,
+            waiter_id: billWaiterId,
             customer_id: customer,
             subtotal,
             discount_percentage: subtotal
@@ -660,7 +630,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             variant_id: r.variant_id,
             qty: r.qty,
             price: r.price,
-            waiter_id: r.waiter_id,
+            waiter_id: billWaiterId,
             discount_percentage: r.discount_percentage,
             discount_amount: r.discount_amount,
             gst_percentage: r.gst_percentage,
@@ -727,20 +697,13 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             data: { kot_status: 4, updated_by: a.user.id, updated_at: now },
           });
         }
-        await t.audits.create({
-          data: audit(
-            a,
-            "add",
-            complimentary
-              ? `KOT bill ${billNo} saved with complimentary rule #${complimentary.id} (${complimentary.name}), amount ${complimentary.amount.toFixed(2)}`
-              : billBuster
-                ? `KOT bill ${billNo} saved with Bill Buster #${(x.billBuster as BillBusterSelection).schemeId}, amount ${billBuster.amount.toFixed(2)}`
-                : coupon
-                  ? `KOT bill ${billNo} saved with coupon #${coupon.id}, amount ${coupon.discountAmount.toFixed(2)}`
-                  : `KOT bill ${billNo} saved`,
-            now,
-          ),
-        });
+        const benefits = [
+          coupon && `coupon #${coupon.id}, amount ${coupon.discountAmount.toFixed(2)}`,
+          billBuster && `Bill Buster #${(x.billBuster as BillBusterSelection).schemeId}, amount ${billBuster.amount.toFixed(2)}`,
+          complimentary && `complimentary rule #${complimentary.id} (${complimentary.name}), amount ${complimentary.amount.toFixed(2)}`,
+        ].filter(Boolean);
+        const message = `KOT bill ${billNo} saved` + (benefits.length ? " with " + benefits.join(" and ") : "");
+        await t.audits.create({ data: audit(a, "add", message, now) });
         const printing = table
           ? readPrinting(tablePrinting)
           : direct;
@@ -757,7 +720,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             where:{client_id:a.client.id,kot_date:day},orderBy:{id:'desc'},
           });
           const kot = await t.kotMast.create({data:{
-            client_id:a.client.id, direct_bill_id:master.id, printing:config!.raw,
+            client_id:a.client.id, direct_bill_id:master.id, printing:config!.raw, waiter_id:billWaiterId,
             kot_date:day, kot_no:String(Number(last?.kot_no ?? 0)+1),
             remarks:label, created_by:a.user.id, updated_by:a.user.id,
             created_at:now, updated_at:now,
@@ -769,7 +732,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           }))});
           output = await orderPrint(t, kot);
         } else if (direct?.direct === 'kitchen' && kitchenRows.length) {
-          output = {printEvent:{printing:direct,kind:'direct',tableName:label,
+          output = {printEvent:{printing:direct,kind:'direct',tableName:label,waiterName:directWaiter?.name ?? null,
             kot:{kotNo:billNo,createdAt:now,items:await printLines(t,a.client.id,kitchenRows)}}};
         }
         return { ...output, ...(printing ? {printing} : {}), id: master.id, billNumber: billNo, billDate: now, total,
@@ -817,11 +780,12 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 : await findActiveWaiter(t, c, big(x.waiterId));
             if (x.waiterId != null && !waiter)
               throw new Error("Invalid waiter.");
-            if (waiter && waiter.id !== s.waiter_id) {
+            const waiterId = x.waiterId === undefined ? s.waiter_id : waiter?.id ?? null;
+            if (waiterId !== s.waiter_id) {
               await t.tableSessions.updateMany({
                 where: { id: s.id, client_id: c },
                 data: {
-                  waiter_id: waiter.id,
+                  waiter_id: waiterId,
                   updated_by: u,
                   updated_at: new Date(),
                 },
@@ -881,7 +845,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                   kot_date: kotDate,
                   table_session_id: s.id,
                   table_id: s.table_id,
-                  waiter_id: waiter?.id ?? s.waiter_id ?? u,
+                  waiter_id: waiterId ?? null,
                   remarks: typeof x.remarks === "string" ? x.remarks : null,
                   created_by: u,
                   updated_by: u,
@@ -1196,49 +1160,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           })),
         };
       }
-      case "getKotComplimentary": {
-        const session = opt(x.tableSessionId),
-          settings = await this.p.billingSettings.findFirst({
-            where: { client_id: c },
-          }),
-          rows = await this.priceCart(
-            a,
-            (await this.temp(a)).filter(
-              (row) => (row.table_session_id ?? null) === session,
-            ),
-            settings,
-            opt(x.customerId),
-          ),
-          exclusiveTax = settings?.exclusive_gst_billing === 1,
-          gross = cents(
-            rows.reduce(
-              (sum, row) =>
-                sum +
-                Number(row.amount) -
-                Number(row.discount_amount) +
-                (exclusiveTax ? Number(row.gst_amount) : 0),
-              num(x.additionalCharges),
-            ),
-          ),
-          offers = await complimentaryOffers(
-            this.p,
-            c,
-            rows,
-            session ? 1 : num(x.billType),
-            gross,
-            exclusiveTax,
-          );
-        return x.complimentary
-          ? applyComplimentary(
-              this.p,
-              c,
-              offers,
-              x.complimentary as ComplimentarySelection,
-            )
-          : offers;
-      }
+      case "getKotComplimentary":
       case "applyCoupon": {
-        if (x.checkout === true) {
+        if (o === "getKotComplimentary" || x.checkout === true) {
           const session = opt(x.tableSessionId);
           const settings = await this.p.billingSettings.findFirst({
             where: { client_id: c },
@@ -1254,6 +1178,17 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           const customerId = session ? table?.customer_id : opt(x.customerId);
           const customer = customerId ? await this.activeCustomer(this.p, c, customerId) : null;
           const rows = await this.priceCustomerCart(a, cart, settings, customer);
+          if (o === "getKotComplimentary") {
+            const exclusiveTax = settings?.exclusive_gst_billing === 1;
+            const { lines, gross } = await this.priceCheckoutOffers(this.p, c, rows, x, exclusiveTax, customer);
+            const offers = await complimentaryOffers(
+              this.p, c, lines,
+              session ? 1 : num(x.billType), cents(gross), exclusiveTax,
+            );
+            return x.complimentary
+              ? applyComplimentary(this.p, c, offers, x.complimentary as ComplimentarySelection)
+              : offers;
+          }
           if (x.list === true)
             return listKotCoupons(
               this.p,

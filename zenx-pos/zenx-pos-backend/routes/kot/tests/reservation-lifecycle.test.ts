@@ -105,7 +105,29 @@ test("competing bookings are serialized, request retries are safe, and disabling
   assert.equal(lockCount(), 5);
 });
 
-test("walk-in exactly fits before a hold, overrun preserves occupancy, payment requires departure and cleaning", async t => {
+test("paid checkout makes an unreserved table available for the next session", async () => {
+  const { store, sessions, kots } = restaurant();
+  const walkIn = { tableId: 1n, persons: 2, items: [], remarks: null };
+  const table = async () => (await store.layout(7n, {}, 10)).rows.find(row => row.tableId === 1);
+  assert.equal(typeof await store.startSession(account, walkIn), "object");
+  assert.equal((await table())?.statusName, "Occupied");
+  Object.assign(sessions[0]!, { session_status: 2, checkout_time: new Date(), customer_id: 9n });
+  kots.push({ id: 1n, client_id: 7n, table_session_id: sessions[0]!.id, kot_status: 4 });
+  const available = await table();
+  assert.equal(available?.statusName, "Available");
+  assert.equal(available?.walkInAllowed, true);
+  assert.equal(typeof await store.startSession(account, walkIn), "object");
+  assert.equal(sessions.length, 2);
+  assert.notEqual(sessions[0]!.id, sessions[1]!.id);
+  assert.equal(await store.sessionData(7n, sessions[0]!.id), null);
+  const next = await store.sessionData(7n, sessions[1]!.id);
+  assert.deepEqual(next?.kots, []);
+  assert.equal(next?.customerId, null);
+  assert.equal(next?.customerName, null);
+  assert.equal(next?.customerMobile, null);
+});
+
+test("walk-in exactly fits before a hold, overrun preserves occupancy, checkout releases occupancy during a hold", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: instant("12:01") });
   const { store, sessions } = restaurant();
   assert.equal(await store.createReservation(account, booking("14:00")), "created");
@@ -125,11 +147,10 @@ test("walk-in exactly fits before a hold, overrun preserves occupancy, payment r
 
   // The checkout regression test exercises the real save path. Its committed state is simulated here.
   Object.assign(sessions[0]!, { session_status: 2, checkout_time: new Date() });
-  assert.equal(await store.startSession(account, request(1n)), "occupied");
-  assert.equal(await store.updateOccupancy(account, 1n, "cleaned"), "invalid_occupancy");
-  assert.equal(await store.updateOccupancy(account, 1n, "departed"), "updated");
-  assert.equal(await store.startSession(account, request(1n)), "occupied");
-  assert.equal(await store.updateOccupancy(account, 1n, "cleaned"), "updated");
+  const released = (await store.layout(7n, {}, 10)).rows[0];
+  assert.equal(released?.statusName, "Reserved");
+  assert.ok(!released?.occupancy);
+  assert.equal(released?.walkInAllowed, false);
   t.mock.timers.setTime(+instant("14:20"));
   const [guest, replay] = await Promise.all([store.startSession(account, request(1n)), store.startSession(account, request(1n))]);
   assert.equal(typeof guest, "object");
@@ -234,4 +255,6 @@ test("previous-day pending KOTs stay visible and session details carry tenant-sc
   assert.equal(all.rows[0]?.kots[0]?.kotStatus, 1);
   assert.equal(all.rows[0]?.customerName, "Guest");
   assert.equal(all.rows[0]?.waiterName, "Mira");
+  assert.equal(await store.assignWaiter(account, 1n, null), "updated");
+  assert.equal(sessions[0]?.waiter_id, null);
 });

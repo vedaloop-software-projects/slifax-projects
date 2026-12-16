@@ -49,7 +49,7 @@ export class SettingsService {
     if (data.kotPrinterRouting === 'shared' && !data.printerPath) {
       throw new ApiError(422, 'Choose a receipt printer to share it with KOT.');
     }
-    if ((data.kotPrinterRouting === 'separate' || data.kotPrinterRouting === 'category') && !data.kotPrinterPath) {
+    if (data.kotPrinterRouting === 'separate' && !data.kotPrinterPath) {
       throw new ApiError(422, 'Choose a default kitchen printer.');
     }
     await this.s.saveHardware(account, data);
