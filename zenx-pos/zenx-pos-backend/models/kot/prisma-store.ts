@@ -2,7 +2,7 @@ import { sessionPrinting, orderPrint, ticketRows } from './receipts/printing.ts'
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
 import { findActiveWaiter } from "./waiter.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
-import { lockDining, occupiedSessions } from "./dining-lock.ts";
+import { closeCancelledSession, lockDining, occupiedSessions } from "./dining-lock.ts";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { businessCalendarDay, businessDayRange } from "../system/business-time.ts";
 import type { Account } from "../auth/contracts.ts";
@@ -204,6 +204,35 @@ export class PrismaKotStore implements KotStore {
       priority: v.priority,
     }));
   }
+  private async liveSessions(clientId: bigint, tableIds: bigint[]) {
+    const where = { client_id: clientId, table_id: { in: tableIds }, ...occupiedSessions() };
+    const sessions = await this.p.tableSessions.findMany({ where });
+    const ids = sessions.filter(s => s.bill_no == null && s.bill_date == null).map(s => s.id);
+    if (!ids.length) return sessions;
+
+    // Older servers could cancel the last ticket without closing its dining session.
+    // A newly seated party with no tickets must stay occupied.
+    const tickets = await this.p.kotMast.findMany({
+      where: { client_id: clientId, table_session_id: { in: ids } },
+      select: { table_session_id: true, kot_status: true },
+    });
+    const cancelled = new Set<bigint>();
+    const active = new Set<bigint>();
+    for (const ticket of tickets) {
+      if (ticket.table_session_id == null) continue;
+      (ticket.kot_status === 5 ? cancelled : active).add(ticket.table_session_id);
+    }
+    const candidates = [...cancelled].filter(id => !active.has(id));
+    if (!candidates.length) return sessions;
+    await this.p.$transaction(async tx => {
+      await lockDining(tx, clientId);
+      for (const id of candidates) {
+        await closeCancelledSession(tx, clientId, id, null, new Date());
+      }
+    }, { isolationLevel: "ReadCommitted" });
+    return this.p.tableSessions.findMany({ where });
+  }
+
   async layout(
     c: bigint,
     f: { floorId?: bigint; persons?: number; ac?: number; status?: number },
@@ -225,13 +254,7 @@ export class PrismaKotStore implements KotStore {
     const ids = tables.slice(0, l).map((x) => x.id),
       now = new Date(),
       [sessions, reservations, floors, types] = await Promise.all([
-        this.p.tableSessions.findMany({
-          where: {
-            client_id: c,
-            table_id: { in: ids },
-            ...occupiedSessions(),
-          },
-        }),
+        this.liveSessions(c, ids),
         this.pendingReservations(this.p, c, ids),
         this.p.floors.findMany({
           where: { client_id: c, id: { in: tables.map((x) => x.floor_id) } },
@@ -339,14 +362,8 @@ export class PrismaKotStore implements KotStore {
     if (!t) return null;
     await this.releaseNoShows(c);
     const now = new Date();
-    const [s, reservations] = await Promise.all([
-      this.p.tableSessions.findFirst({
-        where: {
-          client_id: c,
-          table_id: id,
-          ...occupiedSessions(),
-        },
-      }),
+    const [[s], reservations] = await Promise.all([
+      this.liveSessions(c, [id]),
       this.pendingReservations(this.p, c, [id]),
     ]);
     const next = reservations.find(row => this.reservationIsPending(row, now));

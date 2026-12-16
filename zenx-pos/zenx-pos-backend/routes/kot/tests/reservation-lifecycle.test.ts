@@ -132,6 +132,27 @@ function occupiedRestaurant() {
   return { ...venue, scope, table };
 }
 
+test("live layout recovers a previously cancelled single-item session and leaves the next empty session open", async () => {
+  const { table, store, sessions, items, kots, drafts } = occupiedRestaurant();
+  items[0]!.item_status = 5;
+  kots[0]!.kot_status = 5;
+  assert.equal((await table())?.statusName, "Available");
+  assert.equal(sessions[0]!.session_status, 3);
+  assert.deepEqual(drafts.map(row => row.table_session_id), [2n]);
+  assert.equal(typeof await store.startSession(account, { tableId: 1n, persons: 2, items: [], remarks: null }), "object");
+  assert.equal((await table())?.statusName, "Occupied");
+  assert.equal((await store.table(7n, 1n))?.session?.id, 2);
+});
+
+test("table details recheck individual lines before recovering a cancelled ticket", async () => {
+  const { store, items, kots } = occupiedRestaurant();
+  kots[0]!.kot_status = 5;
+  items[0]!.item_status = 4;
+  assert.equal((await store.table(7n, 1n))?.session?.id, 1);
+  items[0]!.item_status = 5;
+  assert.equal((await store.table(7n, 1n))?.session, null);
+});
+
 test("only the last cancellation across all KOTs releases the table and clears its drafts", async () => {
   const { store, sessions, items, drafts, kots, scope, cancel, table } = occupiedRestaurant();
   items.push({ id: 2n, client_id: 7n, kot_id: 1n, item_status: 2 },

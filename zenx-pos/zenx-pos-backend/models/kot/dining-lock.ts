@@ -13,7 +13,7 @@ export function occupiedSessions(): Prisma.TableSessionsWhereInput {
 
 // Caller holds lockDining in the same transaction as the final item cancellation.
 export async function closeCancelledSession(
-  db: Prisma.TransactionClient, clientId: bigint, sessionId: bigint, userId: bigint, now: Date,
+  db: Prisma.TransactionClient, clientId: bigint, sessionId: bigint, userId: bigint | null, now: Date,
 ) {
   const session = await db.tableSessions.findFirst({
     where: { id: sessionId, client_id: clientId, ...occupiedSessions(), bill_no: null, bill_date: null },
@@ -23,9 +23,9 @@ export async function closeCancelledSession(
 
   const scope = { client_id: clientId, table_session_id: sessionId };
   const tickets = await db.kotMast.findMany({
-    where: scope, select: { id: true, kot_status: true },
+    where: scope, select: { id: true, kot_status: true, direct_bill_id: true },
   });
-  if (!tickets.length || tickets.some(ticket => ticket.kot_status !== 5)) return null;
+  if (!tickets.length || tickets.some(ticket => ticket.kot_status !== 5 || ticket.direct_bill_id != null)) return null;
   const remaining = await db.kotTran.findFirst({
     where: { client_id: clientId, kot_id: { in: tickets.map(ticket => ticket.id) }, item_status: { not: 5 } },
     select: { id: true },

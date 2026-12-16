@@ -84,7 +84,9 @@ test('POS checkout saves the applied purchase tier rate and rejects a stale tier
     purchaseWiseDiscounts: { findMany: async () => active ? [{ id: 1n, product_id: 10n, variant_id: 20n }] : [] },
     childPurchaseWiseDiscounts: { findMany: async () => [{ purchase_wise_discount_id: 1n, purchase_qty: 2, sale_price: 250 }] },
     products: { findMany: async () => [], updateMany: async () => ({ count: 1 }) },
-    productVariants: { findMany: async () => [], updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 8 } }) },
+    customers: { findFirst: async () => ({ customer_type: 2, discount: 10 }) },
+    productControls: { findMany: async () => [{ id: 1n, product_id: 10n }] },
+    productVariants: { findMany: async () => [{ id: 20n, product_id: 10n, vip_price: 220 }], updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 8 } }) },
     paymentModes: { findMany: async () => [{ id: 1n }] },
     kotBillMast: { findFirst: async () => null, create: async ({ data }: { data: Record<string, unknown> }) => {
       assert.equal(data.table_id, null);
@@ -105,7 +107,26 @@ test('POS checkout saves the applied purchase tier rate and rejects a stale tier
   await save();
   assert.deepEqual(savedLines.map(row => [Number(row.price), Number(row.qty), Number(row.gst_amount)]), [[250, 2, 25]]);
   assert.equal(lines[0]?.price, 290);
+  // Even a lower VIP rate must not replace the configured sale-price scheme.
+  const vipCart = () => service.execute('getKotTempBillItems', account, { customerId: '30' }) as
+    Promise<Array<{ price: unknown; purchaseScheme?: { savings: number }; vipPriceApplied?: boolean }>>;
+  const [tier] = await vipCart();
+  assert.equal(Number(tier?.price), 250);
+  assert.equal(tier?.purchaseScheme?.savings, 80);
+  assert.equal(tier?.vipPriceApplied, undefined);
+  const quote = await service.execute('getKotCustomerDiscount', account, { customerId: 30 }) as { amount: number };
+  assert.equal(quote.amount, 50);
+  await service.execute('saveTakeawayBill', account, {
+    billType: 2, customerId: 30, applyCustomerDiscount: true, totalAmount: 472.5,
+    payment: [{ paymentModeId: 1, amount: 472.5 }],
+  });
+  assert.equal(Number(savedLines[0]?.price), 250);
+  assert.equal(Number(savedLines[0]?.gst_amount), 22.5);
+  Object.assign(lines[0]!, { qty: 1, amount: 290, gst_amount: 14.5 });
+  assert.equal(Number((await vipCart())[0]?.price), 220);
+  Object.assign(lines[0]!, { qty: 2, amount: 580, gst_amount: 29 });
   active = false;
+  assert.equal(Number((await vipCart())[0]?.price), 220);
   await assert.rejects(save(), /Bill totals changed/);
 });
 
