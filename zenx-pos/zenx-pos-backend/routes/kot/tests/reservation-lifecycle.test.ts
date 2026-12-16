@@ -255,4 +255,6 @@ test("previous-day pending KOTs stay visible and session details carry tenant-sc
   assert.equal(all.rows[0]?.kots[0]?.kotStatus, 1);
   assert.equal(all.rows[0]?.customerName, "Guest");
   assert.equal(all.rows[0]?.waiterName, "Mira");
+  assert.equal(await store.assignWaiter(account, 1n, null), "updated");
+  assert.equal(sessions[0]?.waiter_id, null);
 });

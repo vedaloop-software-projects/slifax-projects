@@ -384,7 +384,15 @@ test('POS Bill Buster revalidates the qualifying subtotal and saves discounts or
     { id: 2n, scheme_name: 'Free soda', bill_amount: 200, discount_percentage: 0 },
     { id: 3n, scheme_name: 'Item discount', bill_amount: 200, discount_percentage: 0 },
   ];
+  const pinHash = await hash('0042', 4);
   const database = {
+    coupons: { findFirst: async () => ({ id: 7n, coupon_code: 'SAVE', min_amount: 100, discount_value: 20 }) },
+    complimentaryRules: { findMany: async () => [
+      { id: 1n, name: 'Birthday', rule_type: 'bill', max_bill_value: 190 },
+      { id: 2n, name: 'Burger', rule_type: 'item', product_id: 10n, max_quantity: 1 },
+      { id: 3n, name: 'Soda', rule_type: 'item', product_id: 11n, max_quantity: 1 },
+    ] },
+    platformSettings: { findUnique: async () => ({ setting_value: pinHash }) },
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     itemWiseDiscounts: noProductOffers,
     groupWiseDiscounts: noGroupDiscounts,
@@ -392,7 +400,7 @@ test('POS Bill Buster revalidates the qualifying subtotal and saves discounts or
     kotTempTran: { findMany: async () => rows, deleteMany: async () => ({ count: 1 }) },
     billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
     customers: { findFirst: async () => ({ discount: 5 }) },
-    paymentModes: { findMany: async () => [{ id: 1n }] },
+    paymentModes: { findMany: async ({ where }: { where: { id: { in: bigint[] } } }) => where.id.in.map(id => ({ id })) },
     billBusters: { findMany: async ({ where }: { where: { client_id: bigint; status: number; bill_amount: { lte: number } } }) => {
       assert.equal(where.client_id, 7n);
       assert.equal(where.status, 1);
@@ -406,7 +414,7 @@ test('POS Bill Buster revalidates the qualifying subtotal and saves discounts or
       findMany: async () => [{ id: 10n, product_full_name: 'Burger' }, { id: 11n, product_full_name: 'Soda' }],
       updateMany: async () => ({ count: 1 }),
     },
-    productControls: { findMany: async () => [{ product_id: 10n }] },
+    productControls: { findMany: async ({ where }: { where: { is_combo?: number } }) => where.is_combo ? [] : [{ product_id: 10n }] },
     productVariants: {
       findMany: async () => [{ id: 20n, product_id: 10n, pack_size: 'Regular' }, { id: 21n, product_id: 11n, pack_size: '250 ml' }],
       updateMany: async () => ({ count: 1 }),
@@ -433,6 +441,45 @@ const service = new KotAdvancedService(
   await save(2, [4], 210);
   assert.equal(billed[1]?.variant_id, 21n);
   assert.equal(billed[1]?.price, 0);
+  const coupon = { couponCode: 'SAVE' };
+  const buster = { billBuster: { schemeId: 1, rewardIds: [] } };
+  const preview = (options: object) => service.execute('getKotComplimentary', account, {
+    billType: 2, ...options,
+  }) as Promise<{ amount: number }>;
+  for (const offer of [coupon, buster]) {
+    const full = { ...offer, complimentary: { ruleId: 1 } };
+    assert.equal((await preview(full)).amount, 189);
+    const item = { ...offer, complimentary: { ruleId: 2, variantId: 20, quantity: 1, pin: '0042' } };
+    assert.equal((await preview(item)).amount, 189);
+    await assert.rejects(preview({ ...item, complimentary: { ...item.complimentary, pin: '9999' } }), /Invalid complimentary PIN/);
+    for (const selection of [full, item]) {
+      const saved = await service.execute('saveTakeawayBill', account, {
+        billType: 2, ...selection, totalAmount: 0, payment: [],
+      }) as { total: number };
+      assert.equal(saved.total, 0);
+      assert.equal(billed[0]?.discount_amount, 20);
+      assert.equal(billed[0]?.gst_amount, 9);
+    }
+  }
+  await assert.rejects(preview({ ...coupon, ...buster }), /cannot be combined/);
+  rows[0]!.qty = 2;
+  rows[0]!.price = 100;
+  for (const offer of [coupon, buster]) {
+    const selection = { ...offer, complimentary: { ruleId: 2, variantId: 20, quantity: 1, pin: '0042' } };
+    assert.equal((await preview(selection)).amount, 94.5);
+    const paid = await service.execute('saveTakeawayBill', account, {
+      billType: 2, ...selection, totalAmount: 94.5, payment: [{ paymentModeId: 1, amount: 94.5 }],
+    }) as { total: number };
+    assert.equal(paid.total, 94.5);
+  }
+  rows[0]!.qty = 1;
+  rows[0]!.price = 200;
+  await service.execute('saveTakeawayBill', account, {
+    billType: 2, totalAmount: 210, payment: [{ paymentModeId: 1, amount: 210 }],
+    billBuster: { schemeId: 2, rewardIds: [4] },
+    complimentary: { ruleId: 3, variantId: 21, quantity: 1, pin: '0042' },
+  });
+  assert.deepEqual(billed.map(line => line.price), [200, 0, 0]);
   rows[0]!.amount = 199;
   await assert.rejects(save(2, [4], 210), /no longer applicable/);
 });
@@ -986,6 +1033,7 @@ test('direct POS save keeps bill, paper-only and automatic KOT paths separate ac
       const printing = {direct:direct==='kds'?'kot':direct,kitchen:direct==='kot',customerOrder:false,waiter:false,token:true,copies:2};
       const lines = [{id:1n, product_id:10n,variant_id:20n,table_session_id:null,qty:2,price:100,amount:200,gst_percentage:0,gst_amount:0,discount_amount:0}];
       const kots: any[] = [], items: any[] = [];
+      const waiterId = mode.billType === 1 ? 10 : undefined;
       let bills = 0;
       const db = openDay({
         $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
@@ -997,15 +1045,19 @@ test('direct POS save keeps bill, paper-only and automatic KOT paths separate ac
         products:{findMany:async()=>[{id:10n,category_id:44n,product_full_name:'Tea'}],updateMany:async()=>({count:1})},
         productVariants:{findMany:async()=>[],updateMany:async()=>({count:1}),aggregate:async()=>({_sum:{variant_qty:8}})},
         paymentModes:{findMany:async()=>[{id:1n}]},
-        kotBillMast:{findFirst:async()=>null,create:async()=>({id:BigInt(++bills)})},
-        kotBillTran:{createMany:async()=>({})},kotBillPayments:{createMany:async()=>({})},
+        clientUsers:{findFirst:async({where}:any)=>where.id===10n?{id:10n,role_id:3,name:'Mira'}:null},
+        clientRoles:{findFirst:async()=>({role_title:'Waiter'})},
+        kotBillMast:{findFirst:async()=>null,create:async({data}:any)=>{assert.equal(data.waiter_id,waiterId?10n:null);return {id:BigInt(++bills)}}},
+        kotBillTran:{createMany:async({data}:any)=>{assert.equal(data[0].waiter_id,waiterId?10n:null);return {}}},kotBillPayments:{createMany:async()=>({})},
         kotMast:{findFirst:async()=>null,create:async({data}:any)=>{kots.push(data);return {...data,id:3n}}},
         kotTran:{createMany:async({data}:any)=>items.push(...data),findMany:async()=>items},
         audits:{create:async()=>({})},
       });
       const service = new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient),new Auth());
-      const save = () => service.execute('saveTakeawayBill',account,{...mode,totalAmount:200,payment:[{paymentModeId:1,amount:200}]});
+      const save = (id = waiterId) => service.execute('saveTakeawayBill',account,{...mode,waiterId:id,totalAmount:200,payment:[{paymentModeId:1,amount:200}]});
+      await assert.rejects(save(99), /Invalid waiter/);
       const result = await save() as any;
+      if (result.printEvent) assert.equal(result.printEvent.waiterName ?? null,waiterId?'Mira':null);
       assert.deepEqual(result.printing,printing);
       assert.equal(result.printEvent?.kind, direct==='kot'?'order':direct==='kitchen'?'direct':undefined);
       if (result.printEvent) assert.equal(result.printEvent.kot.items[0].categoryId,44);

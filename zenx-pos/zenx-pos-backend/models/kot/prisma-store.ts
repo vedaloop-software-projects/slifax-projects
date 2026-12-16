@@ -835,15 +835,14 @@ export class PrismaKotStore implements KotStore {
     return { rows: waiters.slice(0, limit).map(waiter => ({ id: n(waiter.id), name: waiter.name })), truncated: waiters.length > limit };
   }
 
-  async assignWaiter(a: Account, sessionId: bigint, waiterId: bigint) {
+  async assignWaiter(a: Account, sessionId: bigint, waiterId: bigint | null) {
     return this.p.$transaction(async tx => {
       const clientId = a.client.id;
       await lockDining(tx, clientId);
-      const waiter = await findActiveWaiter(tx, clientId, waiterId);
-      if (!waiter) return "waiter_missing" as const;
+      if (waiterId !== null && !(await findActiveWaiter(tx, clientId, waiterId))) return "waiter_missing" as const;
       const result = await tx.tableSessions.updateMany({
         where: { id: sessionId, client_id: clientId, session_status: 1, checkout_time: null },
-        data: { waiter_id: waiter.id, updated_by: a.user.id, updated_at: new Date() },
+        data: { waiter_id: waiterId, updated_by: a.user.id, updated_at: new Date() },
       });
       return result.count ? "updated" as const : "session_missing" as const;
     }, { isolationLevel: "ReadCommitted" });
@@ -966,7 +965,7 @@ export class PrismaKotStore implements KotStore {
         if (i.items.length && !(await this.validItems(tx, clientId, i.items))) return "product_missing";
         const waiter = i.waiterId ? await findActiveWaiter(tx, clientId, i.waiterId) : null;
         if (i.waiterId && !waiter) return "waiter_missing";
-        const waiterId = waiter?.id ?? a.user.id;
+        const waiterId = waiter?.id ?? null;
         if (reservation) {
           await tx.tableReservations.update({
             where: { id: reservation.id },
