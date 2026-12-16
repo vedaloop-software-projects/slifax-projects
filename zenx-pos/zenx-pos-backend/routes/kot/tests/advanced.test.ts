@@ -738,6 +738,7 @@ test('KDS item updates persist ticket status for table history', async () => {
   const items = [{ id: 2n, item_status: 1 }, { id: 3n, item_status: 1 }];
   let ticketStatus = 1;
   const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     products: {findMany: async () => []},
     productVariants: {findMany: async () => []},
@@ -773,7 +774,7 @@ test('KDS item updates persist ticket status for table history', async () => {
 });
 
 test('reprint defaults to the latest saved bill and looks up a previous bill by tenant, date and number', async () => {
-  const archived = { client_id: 7n, bill_date: new Date('2026-12-02T11:00:00Z'), bill_no: '8', bill_mode: 1 };
+  const archived = { client_id: 7n, user_id: 31n, waiter_id: 32n, bill_date: new Date('2026-12-02T11:00:00Z'), bill_no: '8', bill_mode: 1 };
   const current = { ...archived, bill_date: new Date('2026-12-03T11:00:00Z'), bill_no: '9' };
   const find = (bill: typeof current) => async ({ where }: { where: { client_id: bigint; bill_no?: string; bill_date?: { gte: Date; lt: Date } } }) => {
     assert.equal(where.client_id, 7n);
@@ -783,6 +784,10 @@ test('reprint defaults to the latest saved bill and looks up a previous bill by 
   };
   const empty = { findMany: async () => [] };
   const db = {
+    clientUsers: { findFirst: async ({ where }: { where: { client_id: bigint; id: bigint } }) => {
+      assert.equal(where.client_id, 7n);
+      return { name: where.id === 31n ? 'Ravi' : 'Mira' };
+    } },
     kotBillMast: { findFirst: find(current) }, kotPrevBillMast: { findFirst: find(archived) },
     kotPrevBillTran: { findMany: async () => [{ product_id: 4n, qty: 2, price: 30 }] },
     kotBillTran: { findMany: async () => [{ product_id: 4n, qty: 1, price: 30 }] },
@@ -796,9 +801,11 @@ test('reprint defaults to the latest saved bill and looks up a previous bill by 
   assert.deepEqual(await latest('03-12-2026'), { latestBill: { billNumber: '9', billDate: '03-12-2026' } });
   assert.deepEqual(await latest('04-12-2026'), { latestBill: null });
   assert.deepEqual(await latest('02-12-2026'), { latestBill: { billNumber: '8', billDate: '02-12-2026' } });
-  const previous = await lookup('8', '02-12-2026') as { lines: { qty: number }[]; products: unknown[] };
+  const previous = await lookup('8', '02-12-2026') as { billedBy: string; waiterName: string; lines: { qty: number }[]; products: unknown[] };
   assert.equal(previous.lines[0]?.qty, 2);
   assert.equal(previous.products.length, 1);
+  assert.equal(previous.billedBy, 'Ravi');
+  assert.equal(previous.waiterName, 'Mira');
   assert.equal((await lookup('9', '03-12-2026') as { lines: { qty: number }[] }).lines[0]?.qty, 1);
   await assert.rejects(() => lookup('9', '02-12-2026'), /not found/);
   current.bill_mode = 5;

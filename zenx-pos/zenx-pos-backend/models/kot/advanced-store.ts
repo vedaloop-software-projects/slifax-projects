@@ -1,6 +1,6 @@
 import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
 import { readPrinting } from '../settings/printing.ts';
-import { lockDining } from "./dining-lock.ts";
+import { closeCancelledSession, lockDining } from "./dining-lock.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
 import { latestReceipt, receiptLabels } from "./receipts/reprint.ts";
 import { groupTaxBreakup } from "../billing/tax-summary.ts";
@@ -889,6 +889,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const kotId = big(x.kotId);
         return this.p.$transaction(
           async (t) => {
+            if (status === 5) await lockDining(t, c);
             const kotWhere = { id: kotId, client_id: c };
             const lineWhere = {
               id: big(x.kotTranId),
@@ -931,7 +932,15 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               where: { id: kotId },
               data: { kot_status: kotStatus, updated_by: u, updated_at: now },
             });
-            return { status, ...(status === 5 ? await orderPrint(t, kot, [line.id]) : {}) };
+            if (status !== 5) return { status };
+            const closedSession = kotStatus === 5 && kot.table_session_id != null && kot.direct_bill_id == null
+              ? await closeCancelledSession(t, c, kot.table_session_id, u, now)
+              : null;
+            return {
+              status,
+              ...(closedSession ? { closedSession } : {}),
+              ...await orderPrint(t, kot, [line.id]),
+            };
           },
           { isolationLevel: "Serializable" },
         );
