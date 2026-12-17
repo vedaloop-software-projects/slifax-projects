@@ -1,3 +1,4 @@
+import { comboSelection, selectionKey } from '../../models/kot/combos.ts'
 import { zonedParts, zonedTime } from "../../models/system/business-time.ts";
 import { z } from "zod";
 import type { Account, AuthStore } from "../../models/auth/contracts.ts";
@@ -11,6 +12,7 @@ const id = z.number().int().positive().safe(),
   nullableId = id.nullable(),
   str = z.string().trim().max(255).nullable(),
   item = z.object({
+    combo: comboSelection.optional(),
     productId: id,
     variantId: id,
     qty: z.number().finite().positive().max(1000),
@@ -381,10 +383,11 @@ export class KotService {
       throw new ApiError(404, "Reservation not found.");
   }
   private orderItems(x: z.infer<typeof items>): KotItem[] {
-    const keys = x.map((y) => `${y.productId}:${y.variantId}`);
+    const keys = x.map((y) => `${y.productId}:${y.variantId}:${selectionKey(y.combo)}`);
     if (new Set(keys).size !== keys.length)
       throw new ApiError(422, "Duplicate products are not allowed.");
     return x.map((y) => ({
+      ...(y.combo ? { combo: y.combo } : {}),
       productId: BigInt(y.productId),
       variantId: BigInt(y.variantId),
       qty: y.qty,

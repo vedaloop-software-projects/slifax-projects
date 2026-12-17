@@ -29,6 +29,7 @@ test('POS menu hot key selects the exact active variant and falls back to normal
   let alias: { product_id: bigint; variant_id: bigint } | null = { product_id: 10n, variant_id: 12n };
   let lookups = 0;
   const db = {
+    productControls: { findMany: async () => [] },
     hotKeysSettings: { findFirst: async ({ where }: { where: unknown }) => {
       assert.deepEqual(where, { client_id: 7n, short_key: 'CF', status: 1 });
       lookups++;
@@ -76,6 +77,7 @@ test('disabled products stay in POS but cannot be selected by KOT menu, hot key 
   const db = {
     productControls: { findMany: async ({ where }: { where: Record<string, unknown> }) => {
       assert.equal(where.client_id, 7n);
+      if (where.is_combo === 1) return [];
       assert.equal(where.kot_required, 0);
       return [{ product_id: 10n }];
     } },
@@ -101,6 +103,7 @@ test('KOT menu returns product dietary types and variants with mode-specific pri
   const dietaryTypes = ['veg', 'non_veg', 'not_applicable'];
   const products = dietaryTypes.map((dietary_type, index) => ({ id: BigInt(index + 1), dietary_type }));
   const database = {
+    productControls: { findMany: async () => [] },
     products: { findMany: async () => products },
     productVariants: { findMany: async () => [
       ...products.map(({ id }) => ({ id, product_id: id, pack_size: 'Regular', sale_price: 90, dine_in_price: 90, take_away_price: 85 })),

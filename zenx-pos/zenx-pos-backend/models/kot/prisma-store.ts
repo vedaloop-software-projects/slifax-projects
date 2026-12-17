@@ -1,3 +1,4 @@
+import { menuCombos, resolveCombo, comboData } from './combos.ts'
 import { sessionPrinting, orderPrint, ticketRows } from './receipts/printing.ts';
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
 import { findActiveWaiter } from "./waiter.ts";
@@ -132,8 +133,10 @@ export class PrismaKotStore implements KotStore {
           },
         },
       });
+    const combos = await menuCombos(this.p, c, variants);
     const variantsByProduct = new Map<bigint, typeof variants>();
     for (const variant of variants) {
+      if (combos.get(variant.id) === null) continue;
       const group = variantsByProduct.get(variant.product_id);
       if (group) group.push(variant);
       else variantsByProduct.set(variant.product_id, [variant]);
@@ -155,6 +158,7 @@ export class PrismaKotStore implements KotStore {
             unitTypeName:
               units.find((y) => y.id === x.unit_type_id)?.unit_type_name ??
               null,
+            ...(combos.get(v.id) ? { combo: combos.get(v.id) } : {}),
             variantId: n(v.id),
             packSize: v.pack_size,
             salePrice: n(v.sale_price),
@@ -165,6 +169,7 @@ export class PrismaKotStore implements KotStore {
             takeAwayPrice: n(v.take_away_price),
             ...(Number(v.vip_price) > 0 ? { vipPrice: v.vip_price } : {}),
             variants: productVariants.map((variant) => ({
+              ...(combos.get(variant.id) ? { combo: combos.get(variant.id) } : {}),
               variantId: n(variant.id),
               packSize: variant.pack_size,
               salePrice: n(variant.sale_price),
@@ -185,13 +190,14 @@ export class PrismaKotStore implements KotStore {
       }))
     )
       return null;
-    return (
-      await this.p.productVariants.findMany({
+    const choices = await this.p.productVariants.findMany({
         where: { client_id: c, product_id: p, status: 1, trash: 0 },
         orderBy: { priority: "asc" },
         take: l,
-      })
-    ).map((v) => ({
+      });
+    const combos = await menuCombos(this.p, c, choices);
+    return choices.filter(v => combos.get(v.id) !== null).map((v) => ({
+      ...(combos.get(v.id) ? { combo: combos.get(v.id) } : {}),
       variantId: n(v.id),
       packSize: v.pack_size,
       salePrice: n(v.sale_price),
@@ -1038,23 +1044,22 @@ export class PrismaKotStore implements KotStore {
               updated_at: now,
             },
           });
+          const choices = await tx.productVariants.findMany({
+            where: { id: { in: i.items.map(row => row.variantId) }, client_id: a.client.id, status: 1, trash: 0 },
+          });
+          const defs = await menuCombos(tx, a.client.id, choices);
           for (const x of i.items) {
-            const variant = await tx.productVariants.findFirst({
-                where: {
-                  id: x.variantId,
-                  product_id: x.productId,
-                  client_id: a.client.id,
-                  status: 1,
-                  trash: 0,
-                },
-              }),
-              price = Number(variant!.dine_in_price);
+            const variant = choices.find(v => v.id === x.variantId && v.product_id === x.productId);
+            if (!variant) throw new Error("Invalid product or variant.");
+            const combo = resolveCombo(defs.get(x.variantId), x.combo, x.qty);
+            const price = combo?.price ?? Number(variant.dine_in_price);
             await tx.kotTran.create({
               data: {
                 client_id: a.client.id,
                 kot_id: kot.id,
                 product_id: x.productId,
                 variant_id: x.variantId,
+                ...comboData(combo),
                 qty: x.qty,
                 price,
                 amount: x.qty * price,

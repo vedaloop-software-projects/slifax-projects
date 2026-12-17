@@ -27,12 +27,24 @@ const item = z.object({
   variantId: id,
   quantity: z.number().int().min(1).max(1000),
 });
-const group = z
+const option = z.object({
+  variantId: id,
+  extraPrice: z.union([z.string(), z.number().finite()]).default(0)
+    .transform(String).pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/))
+    .transform(value => new Prisma.Decimal(value)),
+});
+export const comboGroupSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
     min: z.number().int().min(0).max(100),
     max: z.number().int().min(1).max(100),
-    variantIds: z.array(id).min(1).max(100),
+    variantIds: z.array(id).min(1).max(100).optional(),
+    options: z.array(option).min(1).max(100).optional(),
+  })
+  .refine(g => Boolean(g.options) !== Boolean(g.variantIds), "Supply one list of options.")
+  .transform(g => {
+    const options = g.options ?? (g.variantIds ?? []).map(variantId => ({ variantId, extraPrice: new Prisma.Decimal(0) }));
+    return { ...g, options, variantIds: options.map(o => o.variantId) };
   })
   .refine(
     (g) =>
@@ -43,14 +55,7 @@ const group = z
   );
 const definition = z.object({
   parentVariantId: id,
-  comboName: z.string().trim().min(1).max(520),
   description: z.string().trim().max(2000).nullish().transform(value => value ?? ""),
-  sellingPrice: z
-    .union([z.string(), z.number().finite()])
-    .transform(String)
-    .pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/))
-    .transform((value) => new Prisma.Decimal(value))
-    .refine((value) => value.gt(0), "Selling price must be greater than zero."),
   status: statuses,
 });
 const save = z.discriminatedUnion("comboType", [
@@ -61,7 +66,7 @@ const save = z.discriminatedUnion("comboType", [
   }),
   definition.extend({
     comboType: z.literal("customizable"),
-    groups: z.array(group).min(1).max(20),
+    groups: z.array(comboGroupSchema).min(1).max(20),
     items: z.tuple([]).optional(),
   }),
 ]);
@@ -80,6 +85,9 @@ type Variant = {
   name: string;
   packSize: string;
   salePrice: number;
+  taxName: string | null;
+  taxPercent: number | null;
+  allowDiscount: number;
   image: string | null;
 };
 
@@ -100,6 +108,7 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 function catalog(clientId: bigint, flag?: number) {
   return Prisma.sql`FROM product_variants v
     JOIN products p ON p.id = v.product_id AND p.client_id = v.client_id
+    LEFT JOIN taxes t ON t.id = p.tax_id AND t.client_id = p.client_id
     WHERE v.client_id = ${clientId}
     ${
       flag === undefined
@@ -110,7 +119,10 @@ function catalog(clientId: bigint, flag?: number) {
     }`;
 }
 const fields = Prisma.sql`SELECT v.id AS variantId, p.id AS productId, p.product_full_name AS name,
-  v.pack_size AS packSize, v.sale_price AS salePrice, p.product_image AS image`;
+  v.pack_size AS packSize, v.sale_price AS salePrice, p.product_image AS image,
+  t.tax_name AS taxName, t.tax_percent AS taxPercent,
+  EXISTS (SELECT 1 FROM product_controls pc WHERE pc.product_id = p.id
+    AND pc.client_id = p.client_id AND pc.allow_discount = 1) AS allowDiscount`;
 
 export function createComboRouter(
   auth: AuthService,
@@ -132,6 +144,9 @@ export function createComboRouter(
     productName: row.name,
     displayLabel: [row.name, row.packSize].filter(Boolean).join(" · "),
     salePrice: Number(row.salePrice),
+    taxName: row.taxName,
+    taxPercent: row.taxPercent == null ? null : Number(row.taxPercent),
+    allowDiscount: Number(row.allowDiscount) === 1,
     image: imageUrl(row.image),
   });
   function endpoint(
@@ -189,7 +204,7 @@ export function createComboRouter(
   }
   function summary(
     row: Prisma.CombosGetPayload<object>,
-    parent?: { name: string | null; image: string | null },
+    parent?: { salePrice: number | null; name: string | null; image: string | null },
   ) {
     return {
       id: String(row.id),
@@ -198,7 +213,7 @@ export function createComboRouter(
       comboType: row.combo_type,
       description: row.description,
       status: row.status,
-      sellingPrice: row.selling_price.toFixed(2),
+      sellingPrice: parent?.salePrice == null ? null : Number(parent.salePrice).toFixed(2),
       originalPrice: row.original_price?.toFixed(2) ?? null,
       image: imageUrl(row.image_path ?? parent?.image ?? null),
     };
@@ -243,6 +258,9 @@ export function createComboRouter(
         name: g.name,
         min: g.min_selection,
         max: g.max_selection,
+        options: options.filter(o => o.group_id === g.id).map(o => ({
+          variantId: String(o.variant_id), extraPrice: o.extra_price.toFixed(2),
+        })),
         itemIds: options
           .filter((o) => o.group_id === g.id)
           .map((o) => String(o.variant_id)),
@@ -269,8 +287,8 @@ export function createComboRouter(
       const lastPage = Math.max(1, Math.ceil(total / query.pageSize));
       const page = Math.min(query.page, lastPage);
       const rows = await tx.$queryRaw<
-        (Prisma.CombosGetPayload<object> & { parentName: string | null; parentImage: string | null })[]
-      >`SELECT c.*, p.product_full_name AS parentName, p.product_image AS parentImage ${matchingCombos}
+        (Prisma.CombosGetPayload<object> & { parentPrice: number | null; parentName: string | null; parentImage: string | null })[]
+      >`SELECT c.*, v.sale_price AS parentPrice, p.product_full_name AS parentName, p.product_image AS parentImage ${matchingCombos}
           ORDER BY c.id DESC LIMIT ${query.pageSize} OFFSET ${(page - 1) * query.pageSize}`;
       const ids = rows.map((row) => row.id);
       const itemCounts = await tx.comboFixedItems.groupBy({
@@ -285,7 +303,7 @@ export function createComboRouter(
       });
       return {
         rows: rows.map((row) => ({
-          ...summary(row, { name: row.parentName, image: row.parentImage }),
+          ...summary(row, { salePrice: row.parentPrice, name: row.parentName, image: row.parentImage }),
           contentsCount:
             row.combo_type === "fixed"
               ? (itemCounts.find((count) => count.combo_id === row.id)?._sum
@@ -368,8 +386,12 @@ export function createComboRouter(
           [input.parentVariantId],
           1,
         );
-        if (!parents.has(input.parentVariantId))
+        const parent = parents.get(input.parentVariantId);
+        if (!parent)
           throw new ApiError(422, "Choose an active combo product variant.");
+        const sellingPrice = new Prisma.Decimal(parent.salePrice ?? 0).toDecimalPlaces(2);
+        if (!sellingPrice.isFinite() || sellingPrice.lte(0) || sellingPrice.gte("10000000000000"))
+          throw new ApiError(422, "Set a valid selling price on the parent product.");
         const components = await variants(tx, clientId, componentIds, 0);
         if (
           components.size !== componentIds.length ||
@@ -395,22 +417,19 @@ export function createComboRouter(
             );
           }
           original = original.toDecimalPlaces(2);
-          if (
-            original.gte("10000000000000") ||
-            original.lt(input.sellingPrice)
-          ) {
+          if (original.gte("10000000000000")) {
             throw new ApiError(
               422,
-              "The selling price must not exceed the original price, and the original price must fit the supported range.",
+              "The original price must fit the supported range.",
             );
           }
         }
         const data = {
           parent_variant_id: input.parentVariantId,
-          name: input.comboName,
+          name: parent.name,
           combo_type: input.comboType,
           description: input.description,
-          selling_price: input.sellingPrice,
+          selling_price: sellingPrice,
           original_price: original,
           status: input.status,
           ...(imagePath ? { image_path: imagePath } : {}),
@@ -448,7 +467,8 @@ export function createComboRouter(
             },
           });
           await tx.comboGroupOptions.createMany({
-            data: row.variantIds.map((variantId) => ({
+            data: row.options.map(({ variantId, extraPrice }) => ({
+              extra_price: extraPrice,
               group_id: saved.id,
               variant_id: variantId,
             })),
