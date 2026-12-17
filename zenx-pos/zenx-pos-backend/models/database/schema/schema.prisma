@@ -1278,6 +1278,7 @@ model TempBillTran {
 }
 
 model SuspendedItems {
+  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   suspended_number String  @db.VarChar(255)
@@ -1727,6 +1728,7 @@ model KotMast {
 }
 
 model KotTran {
+  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   kot_id BigInt  @db.UnsignedBigInt
@@ -1792,6 +1794,7 @@ model KotBillMast {
 }
 
 model KotBillTran {
+  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   user_id BigInt  @db.UnsignedBigInt
@@ -1869,6 +1872,7 @@ model KotBillPayments {
 }
 
 model KotTempTran {
+  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   user_id BigInt  @db.UnsignedBigInt
@@ -2377,6 +2381,7 @@ model ComboGroups {
 }
 
 model ComboGroupOptions {
+  extra_price Decimal @default(0) @db.Decimal(15, 2)
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   group_id BigInt  @db.UnsignedBigInt
   variant_id BigInt  @db.UnsignedBigInt

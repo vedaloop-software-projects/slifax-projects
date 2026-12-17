@@ -33,8 +33,8 @@ export async function findKotCoupon(db: Prisma.TransactionClient, clientId: bigi
   return { id: coupon.id, code: coupon.coupon_code, discountAmount: Math.min(value, billAmount) }
 }
 
-type Line = { id: bigint; amount: unknown; discount_amount: unknown; gst_percentage: unknown }
-const base = (row: Line) => Math.max(0, cents(Number(row.amount) - Number(row.discount_amount)))
+type Line = { comboDiscountBlocked?: boolean; id: bigint; amount: unknown; discount_amount: unknown; gst_percentage: unknown }
+const base = (row: Line) => row.comboDiscountBlocked ? 0 : Math.max(0, cents(Number(row.amount) - Number(row.discount_amount)))
 const eligibleSubtotal = (rows: Line[]) => rows.reduce((sum, row) => sum + base(row), 0)
 
 export async function listKotCoupons(db: Prisma.TransactionClient, clientId: bigint, rows: Line[], search: string, page: number, customer: CouponCustomer | null = null) {

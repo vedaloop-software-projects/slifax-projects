@@ -1,3 +1,4 @@
+import { comboSelection } from '../../models/kot/combos.ts'
 import { z } from "zod";
 import type { Account, AuthStore } from "../../models/auth/contracts.ts";
 import type {
@@ -13,6 +14,7 @@ const id = z.number().int().positive().safe(),
   date = z.string().regex(/^\d{2}-\d{2}-\d{4}$/),
   payment = z.object({ paymentModeId: id, amount }),
   item = z.object({
+    combo: comboSelection.optional(),
     productId: id,
     variantId: id,
     qty,
@@ -142,6 +144,8 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
       variantId: id,
       qty: z.number().finite().min(0).max(1000),
       billType: z.union([z.literal(1), z.literal(2)]),
+      combo: comboSelection.optional(),
+      lineId: id.optional(),
       replaceQuantity: z.boolean().optional(),
     })
     .refine((v) => v.qty > 0 || v.replaceQuantity === true),

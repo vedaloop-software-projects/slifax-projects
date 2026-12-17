@@ -1,3 +1,4 @@
+import { menuCombos, resolveCombo, comboData, selectionKey, snapshot, stockRows, type Selection } from './combos.ts'
 import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
 import { readPrinting } from '../settings/printing.ts';
 import { closeCancelledSession, lockDining } from "./dining-lock.ts";
@@ -268,7 +269,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
 
     const tiers = saleTiers ?? await purchaseTiersForCart(db, clientId, groupOfferLines(rows), businessCalendarDay());
     const draft = rows.map((row) => {
-      const vipPrice = tiers.has(row.id) ? undefined : prices.get(`${row.product_id}:${row.variant_id}`);
+      const vipPrice = row.combo_snapshot || tiers.has(row.id) ? undefined : prices.get(`${row.product_id}:${row.variant_id}`);
       const gross =
         vipPrice == null
           ? cents(Number(row.amount))
@@ -346,11 +347,21 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     vip: boolean,
   ) {
     const now = new Date();
-    const saleTiers = vip
-      ? await purchaseTiersForCart(db, clientId, groupOfferLines(rows), businessCalendarDay(now))
+    const combos = rows.filter(r => r.combo_snapshot);
+    const allowed = new Set(combos.length ? (await db.productControls.findMany({
+      where: { client_id: clientId, product_id: { in: combos.map(r => r.product_id) }, allow_discount: 1 },
+      select: { product_id: true },
+    })).map(p => p.product_id) : []);
+    const regular = rows.filter(r => !r.combo_snapshot);
+    const saleTiers = vip || combos.length
+      ? await purchaseTiersForCart(db, clientId, groupOfferLines(regular), businessCalendarDay(now))
       : undefined;
     const priced = await this.vipRows(db, clientId, rows, settings?.exclusive_gst_billing === 1, vip, saleTiers);
-    return priceKotAutomaticOffers(db, clientId, priced, settings, now, saleTiers);
+    const eligible = priced.filter(r => !r.combo_snapshot || allowed.has(r.product_id));
+    const offered = await priceKotAutomaticOffers(db, clientId, eligible, settings, now, saleTiers);
+    if (eligible.length === priced.length) return offered;
+    const byId = new Map(offered.map(r => [r.id, r]));
+    return priced.map((r): OfferLine => byId.get(r.id) ?? { ...r, comboDiscountBlocked: true });
   }
 
   // Preview and checkout must use the same discounted lines for complimentary eligibility.
@@ -430,12 +441,14 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             variant_id: bigint;
             qty: unknown;
             price: unknown;
+            combo_snapshot?: unknown;
           }) =>
             [
               line.product_id,
               line.variant_id,
               Number(line.qty).toFixed(2),
               Number(line.price).toFixed(2),
+              selectionKey(snapshot(line.combo_snapshot)?.selection),
             ].join(":");
           const savedKeys = rows.map(billLineKey).sort(),
             currentKeys = lines.map(billLineKey).sort();
@@ -552,6 +565,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           ...gifts.map((item) => ({
             product_id: BigInt(item.productId),
             variant_id: BigInt(item.variantId),
+            combo_snapshot: null,
             qty: item.freeQty,
             price: 0,
             waiter_id: billWaiterId,
@@ -620,6 +634,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             bill_date: now,
             product_id: r.product_id,
             variant_id: r.variant_id,
+            ...comboData(r.combo_snapshot),
             qty: r.qty,
             price: r.price,
             waiter_id: billWaiterId,
@@ -644,14 +659,15 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               updated_at: now,
             })),
           });
-        for (const r of billedRows) {
+        const inventory = stockRows(billedRows);
+        for (const r of inventory) {
           if (
             !(await decrementVariantStock(t, {
               clientId: a.client.id,
               productId: r.product_id,
               variantId: r.variant_id,
               quantity: Number(r.qty),
-              allowNegative: (settings?.allow_negative_inventory ?? 1) === 1,
+              allowNegative: r.component || (settings?.allow_negative_inventory ?? 1) === 1,
               userId: a.user.id,
             }))
           )
@@ -660,7 +676,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         await syncProductQoh(
           t,
           a.client.id,
-          billedRows.map((r) => r.product_id),
+          inventory.map((r) => r.product_id),
         );
         await t.kotTempTran.deleteMany({
           where: { client_id: a.client.id, user_id: a.user.id },
@@ -719,7 +735,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           }});
           await t.kotTran.createMany({data:kitchenRows.map(row => ({
             client_id:a.client.id, kot_id:kot.id, product_id:row.product_id,
-            variant_id:row.variant_id, qty:row.qty, price:row.price,
+            variant_id:row.variant_id, ...comboData(row.combo_snapshot), qty:row.qty, price:row.price,
             amount:Number(row.qty)*Number(row.price), created_at:now, updated_at:now,
           }))});
           output = await orderPrint(t, kot);
@@ -788,9 +804,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 variantId: number;
                 qty: number;
                 price: number;
+                combo?: Selection;
                 remarks?: string | null;
               }>,
-              keys = items.map((i) => `${i.productId}:${i.variantId}`);
+              keys = items.map((i) => `${i.productId}:${i.variantId}:${selectionKey(i.combo)}`);
             if (new Set(keys).size !== keys.length)
               throw new Error("Duplicate products are not allowed.");
             if ((await disabledKotProducts(t, c, items.map(item => BigInt(item.productId)))).length)
@@ -821,6 +838,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               )
             )
               throw new Error("Invalid product or variant.");
+            const definitions = await menuCombos(t, c, variants);
             const config = await sessionPrinting(t, c, s.id);
             if (config.disabled) throw new Error("KOT orders are disabled.");
             const now = new Date(),
@@ -848,14 +866,17 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             await t.kotTran.createMany({
               data: items.map((i) => {
                 const v = variants.find((v) => v.id === BigInt(i.variantId))!;
+                const combo = resolveCombo(definitions.get(v.id), i.combo, i.qty);
+                const price = combo?.price ?? v.dine_in_price;
                 return {
                   client_id: c,
                   kot_id: kot.id,
                   product_id: BigInt(i.productId),
                   variant_id: v.id,
                   qty: i.qty,
-                  price: v.dine_in_price,
-                  amount: i.qty * v.dine_in_price,
+                  ...comboData(combo),
+                  price,
+                  amount: i.qty * price,
                   remarks: i.remarks ?? null,
                   created_at: now,
                   updated_at: now,
@@ -1005,6 +1026,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 customer_id: s.customer_id,
                 product_id: l.product_id,
                 variant_id: l.variant_id,
+                ...comboData(l.combo_snapshot),
                 qty: l.qty,
                 price: l.price,
                 amount,
@@ -1284,7 +1306,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 .map((row) => discountComponents(row.discount_components)?.bill)
                 .find(Boolean) ?? null;
             const allowedProducts =
-              (!removing || (selected && priorBill)) && !couponId
+              ((!removing || (selected && priorBill)) && !couponId) || (couponId && rows.some(r => r.combo_snapshot))
                 ? new Set(
                     (
                       await t.productControls.findMany({
@@ -1314,7 +1336,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 item: Math.min(item, gross),
                 itemPercentage: previous?.itemPercentage ?? null,
                 allowed:
-                  !allowedProducts || allowedProducts.has(row.product_id),
+                  !allowedProducts || (!!couponId && !row.combo_snapshot) || allowedProducts.has(row.product_id),
               };
             });
             const scope = draft.filter(
@@ -1489,26 +1511,39 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           table_session_id: null,
           product_id: productId,
           variant_id: variantId,
+          ...(x.lineId ? { id: big(x.lineId) } : {}),
         };
+        const selection = x.combo as Selection | undefined;
+        if (selection && !x.lineId && num(x.qty) === 0) throw new Error("Invalid combo line.");
         if (x.replaceQuantity === true && num(x.qty) === 0) {
           return {
-            deleted: (await this.p.kotTempTran.deleteMany({ where })).count,
+            deleted: (await this.p.kotTempTran.deleteMany({ where: x.lineId ? where : { ...where, combo_snapshot: { equals: Prisma.DbNull } } })).count,
           };
         }
         const found = await this.product(c, productId, variantId);
         if (!found) throw new Error("Invalid product or variant.");
-        const price =
-          num(x.billType) === 1
-            ? found.v.dine_in_price
-            : found.v.take_away_price;
-        const existing = await this.p.kotTempTran.findFirst({ where });
+        const current = x.lineId ? await this.p.kotTempTran.findFirst({ where }) : null;
+        if (x.lineId && !current) throw new Error("Bill changed. Refresh the cart and retry.");
+        const stored = snapshot(current?.combo_snapshot);
+        if (stored && (!Number.isInteger(num(x.qty)) || selectionKey(selection) !== selectionKey(stored.selection)))
+          throw new Error("Invalid combo quantity or selection.");
+        const combo = stored ?? resolveCombo((await menuCombos(this.p, c, [found.v])).get(variantId), selection, num(x.qty));
+        const price = combo?.price ?? (num(x.billType) === 1 ? found.v.dine_in_price : found.v.take_away_price);
+        const existing = current ?? (combo
+          ? (await this.p.kotTempTran.findMany({ where })).find(row => {
+              const prior = snapshot(row.combo_snapshot);
+              return prior && selectionKey(prior.selection) === selectionKey(combo.selection)
+                && prior.price === price && JSON.stringify(prior.parts.map(p => [p.variantId, p.quantity, p.extraPrice])) ===
+                  JSON.stringify(combo.parts.map(p => [p.variantId, p.quantity, p.extraPrice]));
+            })
+          : await this.p.kotTempTran.findFirst({ where: { ...where, combo_snapshot: { equals: Prisma.DbNull } } }));
         const quantity =
           num(x.qty) + (x.replaceQuantity ? 0 : Number(existing?.qty ?? 0));
         const settings = await this.p.billingSettings.findFirst({
           where: { client_id: c },
         });
         if (
-          (settings?.allow_negative_inventory ?? 1) !== 1 &&
+          !combo && (settings?.allow_negative_inventory ?? 1) !== 1 &&
           quantity > found.v.variant_qty
         )
           throw new Error("Insufficient stock.");
@@ -1516,6 +1551,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           amount = quantity * price,
           now = new Date();
         const data = {
+          ...comboData(combo),
           qty: quantity,
           price,
           amount,
@@ -1524,7 +1560,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             settings?.exclusive_gst_billing === 1
               ? (amount * tax) / 100
               : (amount * tax) / (100 + tax),
-          ...(x.replaceQuantity
+          ...(x.replaceQuantity || (existing && combo)
             ? {
                 discount_percentage: 0,
                 discount_amount: 0,
@@ -1615,6 +1651,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               suspended_number: no,
               suspended_date: now,
               line_num: i + 1,
+              ...comboData(r.combo_snapshot),
               product_id: r.product_id,
               variant_id: r.variant_id,
               qty: r.qty,
@@ -1649,7 +1686,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           for (const r of rows) {
             const found = await this.product(c, r.product_id, r.variant_id!);
             if (!found) throw new Error("A suspended product is unavailable.");
-            const price = found.v.take_away_price,
+            const price = snapshot(r.combo_snapshot)?.price ?? found.v.take_away_price,
               tax = Number(found.t?.tax_percent ?? 0),
               amount = Number(r.qty) * price,
               settings = await t.billingSettings.findFirst({
@@ -1661,6 +1698,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 user_id: u,
                 product_id: r.product_id,
                 variant_id: r.variant_id!,
+                ...comboData(r.combo_snapshot),
                 qty: r.qty,
                 price,
                 amount,
@@ -1779,7 +1817,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 bill_date: bill.bill_date,
               },
             });
-            for (const r of lines)
+            const restored = stockRows(lines);
+            for (const r of restored)
               await incrementVariantStock(t, {
                 clientId: c,
                 productId: r.product_id,
@@ -1790,7 +1829,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             await syncProductQoh(
               t,
               c,
-              lines.map((r) => r.product_id),
+              restored.map((r) => r.product_id),
             );
             await t.kotBillMast.update({
               where: { id: bill.id },

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import assert from'node:assert/strict';import{test}from'node:test';import type{Account,AuthStore,PermissionRow}from'../../../models/auth/contracts.ts';import{advancedKotOperations,type AdvancedKotOperation,type KotAdvancedStore}from'../../../models/kot/advanced-contracts.ts';import{ApiError}from'../../auth/service.ts';import{KotAdvancedService}from'../advanced-service.ts';
 import type{PrismaClient}from'@prisma/client';import{PrismaKotAdvancedStore}from'../../../models/kot/advanced-store.ts';
 import { hash } from 'bcryptjs';
@@ -8,6 +9,7 @@ const noProductOffers = { findMany: async () => [] };
 const noGroupDiscounts = { findMany: async () => [] };
 const noPurchaseSchemes = { findMany: async () => [] };
 const openDay=<T extends object>(db:T)=>({
+  productControls:{findMany:async()=>[]},
   dayCloseDetails:{findFirst:async()=>null},itemWiseDiscounts:noProductOffers,groupWiseDiscounts:noGroupDiscounts,
   purchaseWiseDiscounts:noPurchaseSchemes,...db,
 });
@@ -573,7 +575,7 @@ test('takeaway quantity removal only deletes the signed-in user’s direct item'
   const input = { productId: 1, variantId: 2, billType: 2, qty: 0 };
   await assert.rejects(service.execute('addDirectBillItem', account, input), /Invalid KOT request/);
   assert.deepEqual(await service.execute('addDirectBillItem', account, { ...input, replaceQuantity: true }), { deleted: 1 });
-  assert.deepEqual(removed, { client_id: 7n, user_id: 3n, table_session_id: null, product_id: 1n, variant_id: 2n });
+  assert.deepEqual(removed, { combo_snapshot: { equals: Prisma.DbNull }, client_id: 7n, user_id: 3n, table_session_id: null, product_id: 1n, variant_id: 2n });
 });
 
 test('table checkout closes only fully paid single or multiple KOTs, including split tender', async () => {
@@ -1133,3 +1135,48 @@ test('additions inherit the first KOT policy and print only new quantities despi
   assert.deepEqual(result.printEvent.kot.items.map((item:any)=>item.qty),[2]);
   assert.equal(previous.qty,3);
 });
+
+test('direct combo bills use catalog extras, parent tax and the saved selection on quantity edits', async () => {
+  const { stockRows } = await import('../../../models/kot/combos.ts')
+  const parent = { id: 2n, product_id: 1n, variant_qty: 0, sale_price: 299, take_away_price: 500 }
+  const cart: any[] = []
+  const db = openDay({
+    products: {
+      findFirst: async () => ({ id: 1n, tax_id: 9n }),
+      findMany: async () => [{ id: 1n, product_full_name: 'Meal' }, { id: 3n, product_full_name: 'Shake', category_id: 4n }],
+    },
+    productVariants: { findFirst: async () => parent, findMany: async () => [{ id: 6n, product_id: 3n }] },
+    productControls: { findMany: async ({where}: any) => where.is_combo
+      ? [{product_id: 1n, is_combo: 1}] : [{product_id: 3n}] },
+    combos: { findMany: async () => [{id: 5n, parent_variant_id: 2n, combo_type: 'customizable'}] },
+    comboFixedItems: { findMany: async () => [] },
+    comboGroups: { findMany: async () => [{id: 8n, combo_id: 5n, name: 'Drink', min_selection: 1, max_selection: 1}] },
+    comboGroupOptions: { findMany: async () => [{group_id: 8n, variant_id: 6n, extra_price: 50}] },
+    taxes: { findFirst: async () => ({ tax_percent: 5 }) },
+    billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1, allow_negative_inventory: 0 }) },
+    kotTempTran: {
+      findMany: async () => cart, findFirst: async () => cart[0],
+      create: async ({data}: any) => cart.push({id: 10n, ...data}),
+      update: async ({data}: any) => Object.assign(cart[0], data),
+    },
+  })
+  const service = new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient), new Auth())
+  const add = (body: object) => service.execute('addDirectBillItem', account, { productId: 1, variantId: 2, qty: 1, billType: 2, ...body })
+  const pick = { groupId: 8, variantId: 6 }
+  const combo = { id: 5, picks: [pick] }
+  await assert.rejects(add({}), /Combo has changed/)
+  await assert.rejects(add({ combo: { id: 5, picks: [] } }), /Check selections/)
+  await assert.rejects(add({ combo: { id: 5, picks: [pick, pick] } }), /duplicate/)
+  await add({combo, price: 1})
+  await add({combo})
+  assert.equal(cart.length, 1)
+  assert.equal(cart[0].price, 349)
+  assert.equal(cart[0].amount, 698)
+  assert.equal(cart[0].gst_amount, 34.9)
+  parent.sale_price = 399
+  await add({ combo, lineId: 10, qty: 3, replaceQuantity: true })
+  assert.equal(cart[0].amount, 1047)
+  assert.deepEqual(stockRows(cart), [{product_id: 3n, variant_id: 6n, qty: 3, component: true}])
+  await add({combo})
+  assert.equal(cart[1].price, 449)
+})
