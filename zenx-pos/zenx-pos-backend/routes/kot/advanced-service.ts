@@ -5,7 +5,7 @@ import type {
   AdvancedKotOperation,
   KotAdvancedStore,
 } from "../../models/kot/advanced-contracts.ts";
-import { ApiError } from "../auth/service.ts";
+import { ApiError, isRestaurantBusinessType } from "../auth/service.ts";
 
 const id = z.number().int().positive().safe(),
   amount = z.number().finite().min(0).max(1e9),
@@ -184,8 +184,8 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
       .regex(/^K\d+$/)
       .max(255),
   }),
-  getKotDayCloseReport: object({ date, latestBillOnly: z.boolean().optional() }),
-  kotDayClose: object({}),
+  getKotDayCloseReport: object({ date, summary: z.boolean().optional(), latestBillOnly: z.boolean().optional() }),
+  kotDayClose: strictObject({date:date.optional()}),
   kotOveringBill: object({
     billDate: date,
     billNo: z.union([id, z.string().trim().min(1).max(255)]),
@@ -231,6 +231,9 @@ export class KotAdvancedService {
     account: Account,
     body: unknown = {},
   ) {
+    const restaurantClose = operation === 'kotDayClose' || (operation === 'getKotDayCloseReport' && !!(body as {summary?:boolean})?.summary);
+    if (restaurantClose && account.client.businessTypeId !== 2 && !isRestaurantBusinessType(account.businessType))
+      throw new ApiError(403, 'Restaurant account required.');
     const grant = edits.has(operation)
         ? "edit"
         : adds.has(operation)
@@ -240,7 +243,8 @@ export class KotAdvancedService {
         account.client.id,
         account.user.roleId,
       );
-    if (
+    const dayPermissions = permissions.filter(p => norm(p.subFeature ?? p.feature) === 'dayclose');
+    if (restaurantClose && dayPermissions.length ? !dayPermissions.some(p=>p[grant]===1) :
       !permissions.some(
         (p) =>
           p[grant] === 1 && norm(p.subFeature ?? p.feature).includes("kot"),

@@ -409,6 +409,7 @@ test('POS Bill Buster revalidates the qualifying subtotal and saves discounts or
   ];
   const pinHash = await hash('0042', 4);
   const database = {
+    dayCloseDetails: { findFirst: async () => null },
     coupons: { findFirst: async () => ({ id: 7n, coupon_code: 'SAVE', min_amount: 100, discount_value: 20 }) },
     complimentaryRules: { findMany: async () => [
       { id: 1n, name: 'Birthday', rule_type: 'bill', max_bill_value: 190 },
@@ -512,6 +513,7 @@ test('a PIN-approved complimentary product can be billed from an empty cart at z
   let stockUpdates = 0;
   const pinHash = await hash('0042', 4);
   const database = {
+    dayCloseDetails: { findFirst: async () => null },
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     kotTempTran: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
     billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 0 }) },
@@ -592,6 +594,7 @@ test('table checkout closes only fully paid single or multiple KOTs, including s
   let savedPayments: Record<string, unknown>[] = [];
   const closures: Record<string, unknown>[] = [];
   const database = {
+    dayCloseDetails: { findFirst: async () => null },
     $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     itemWiseDiscounts: noProductOffers,
@@ -950,6 +953,7 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
   const masters: Array<Record<string, unknown>> = [];
   let lines: Array<Record<string, unknown>> = [];
   const database = {
+    dayCloseDetails: { findFirst: async () => null },
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     itemWiseDiscounts: noProductOffers,
     groupWiseDiscounts: noGroupDiscounts,
@@ -1179,4 +1183,45 @@ test('direct combo bills use catalog extras, parent tax and the saved selection 
   assert.deepEqual(stockRows(cart), [{product_id: 3n, variant_id: 6n, qty: 3, component: true}])
   await add({combo})
   assert.equal(cart[1].price, 449)
+})
+
+test('restaurant close uses tenant bills, excludes cancelled payments, validates and freezes a business date',async()=>{
+  const date='10-01-2025',bill_date=new Date('2025-01-10T09:00:00Z')
+  const empty={findMany:async()=>[]}
+  const bill={bill_date,bill_no:'1',bill_type:2,bill_mode:1,grand_total:102.35,waiter_id:null,subtotal:100,tax:2.35}
+  const pending={kot_status:2,waiter_id:null}
+  let closed:unknown=null, snapshot:unknown=null
+  const db={
+    $transaction:async(fn:(tx:unknown)=>unknown)=>fn(db),$queryRaw:async()=>[],
+    audits:{findFirst:async()=>snapshot,create:async({data}:{data:{type:string}})=>{if(data.type.startsWith('restaurant_close_'))snapshot=data}},
+    dayCloseDetails:{
+      findFirst:async({where}:{where:{day_close_date:{gte?:Date,lt?:Date}}})=>where.day_close_date.gte&&where.day_close_date.lt?closed:null,
+      create:async({data}:{data:unknown})=>{closed=data}
+    },
+    kotBillMast:{findMany:async({where}:{where:{client_id:bigint}})=>{
+      assert.equal(where.client_id,7n)
+      return [bill,{...bill,bill_no:'2',bill_mode:5}]
+    }},
+    kotBillPayments:{findMany:async()=>['1','2'].map(bill_no=>({bill_no,bill_date,amount:102.35,payment_mode_id:1n}))},
+    paymentModes:{findMany:async()=>[{id:1n,payment_mode:'Cash'}]},
+    kotMast:{findMany:async()=>[pending]},kotTran:{count:async()=>0},clientUsers:empty,tables:empty,
+    tableSessions:empty,tableReservations:empty,expenseHeads:empty,
+    expenses:{findMany:async()=>[{expense_type:1,expense_head_id:1n,amount:20},{expense_type:2,expense_head_id:2n,amount:10.15}]}
+  }
+  const service=new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient),new Auth())
+  const report=()=>service.execute('getKotDayCloseReport',account,{date,summary:true}) as Promise<Record<string,unknown>>
+  const close=()=>service.execute('kotDayClose',account,{date})
+  await assert.rejects(service.execute('kotDayClose',{...account,businessType:'Retail',client:{...account.client,businessTypeId:1}},{date}),/Restaurant/)
+  await assert.rejects(service.execute('kotDayClose',account,{date:'31-02-2025'}),/Invalid/)
+  await assert.rejects(close(),/still open/)
+  assert.equal(closed,null)
+  pending.kot_status=4
+  const result=await report()
+  assert.equal(result.collection,102.35)
+  assert.equal(result.expected,112.2)
+  assert.equal(result.bills,1)
+  await close()
+  bill.grand_total=500
+  assert.equal((await report()).sales,102.35)
+  await assert.rejects(close(),/already closed/)
 })
