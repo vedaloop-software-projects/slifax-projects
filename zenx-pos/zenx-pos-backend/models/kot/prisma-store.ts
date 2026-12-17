@@ -1,9 +1,9 @@
 import { menuCombos, resolveCombo, comboData } from './combos.ts'
 import { sessionPrinting, orderPrint, ticketRows } from './receipts/printing.ts';
-import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining-policy.ts";
+import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining/policy.ts";
 import { findActiveWaiter } from "./waiter.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
-import { closeCancelledSession, lockDining, occupiedSessions } from "./dining-lock.ts";
+import { closeCancelledSession, lockDining, occupiedSessions } from "./dining/lock.ts";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { businessCalendarDay, businessDayRange } from "../system/business-time.ts";
 import type { Account } from "../auth/contracts.ts";

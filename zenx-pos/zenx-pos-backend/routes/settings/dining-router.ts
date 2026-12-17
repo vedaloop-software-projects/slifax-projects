@@ -1,9 +1,9 @@
-﻿import { Router, type ErrorRequestHandler } from "express";
+import { Router, type ErrorRequestHandler } from "express";
 import type { PrismaClient } from "@prisma/client";
 import { authenticate, type AuthenticatedLocals } from "../../middlewares/auth/authenticate.ts";
 import type { AuthStore } from "../../models/auth/contracts.ts";
-import { lockDining } from "../../models/kot/dining-lock.ts";
-import { diningPolicySchema, readDiningPolicy } from "../../models/kot/dining-policy.ts";
+import { lockDining } from "../../models/kot/dining/lock.ts";
+import { diningPolicySchema, readDiningPolicy } from "../../models/kot/dining/policy.ts";
 import { ApiError, type AuthService } from "../auth/service.ts";
 
 export function createDiningSettingsRouter(auth: AuthService, accounts: AuthStore, db: PrismaClient) {
