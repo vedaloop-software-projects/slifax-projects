@@ -1,6 +1,6 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { bookingPolicy, defaultDiningPolicy, diningPolicySchema, reservationWindow, windowsOverlap } from "../../../models/kot/dining-policy.ts";
+import { bookingPolicy, defaultDiningPolicy, diningPolicySchema, reservationWindow, windowsOverlap } from "../../../models/kot/dining/policy.ts";
 
 test("reservation policy defaults and persisted snapshots are independent of later tenant edits", () => {
   const saved = { ...defaultDiningPolicy, enabled: false, allowEarlyCheckIn: true, earlyArrivalMinutes: 30 };

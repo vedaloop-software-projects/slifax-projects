@@ -1,11 +1,11 @@
 import { menuCombos, resolveCombo, comboData, selectionKey, snapshot, stockRows, type Selection } from './combos.ts'
 import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
 import { readPrinting } from '../settings/printing.ts';
-import { closeCancelledSession, lockDining } from "./dining-lock.ts";
+import { closeCancelledSession, lockDining } from "./dining/lock.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
 import { latestReceipt, receiptLabels } from "./receipts/reprint.ts";
 import { groupTaxBreakup } from "../billing/tax-summary.ts";
-import { defaultDiningPolicy } from "./dining-policy.ts";
+import { defaultDiningPolicy } from "./dining/policy.ts";
 import { Prisma, type KotTempTran, type PrismaClient } from "@prisma/client";
 import type { Account } from "../auth/contracts.ts";
 import {
