@@ -17,13 +17,13 @@ export async function latestReceipt(db: PrismaClient, clientId: bigint, day = ne
 
 export async function receiptLabels(
   db: PrismaClient,
-  master: { client_id: bigint; customer_id: bigint | null; table_id: bigint | null; waiter_id: bigint | null },
+  master: { client_id: bigint; user_id: bigint | null; customer_id: bigint | null; table_id: bigint | null; waiter_id: bigint | null },
   lines: { product_id: bigint }[],
   payments: { payment_mode_id: bigint }[],
 ) {
   // Include inactive products and payment modes that were valid at the time of sale.
   const client_id = master.client_id;
-  const [products, modes, customer, table, waiter] = await Promise.all([
+  const [products, modes, customer, table, biller, waiter] = await Promise.all([
     db.products.findMany({
       where: { client_id, id: { in: lines.map(line => line.product_id) } },
       select: { id: true, product_full_name: true, category_id: true },
@@ -38,9 +38,12 @@ export async function receiptLabels(
     master.table_id ? db.tables.findFirst({
       where: { client_id, id: master.table_id }, select: { table_name: true },
     }) : null,
+    master.user_id ? db.clientUsers.findFirst({
+      where: { client_id, id: master.user_id }, select: { name: true },
+    }) : null,
     master.waiter_id ? db.clientUsers.findFirst({
       where: { client_id, id: master.waiter_id }, select: { name: true },
     }) : null,
   ]);
-  return { products, modes, customer, tableNumber: table?.table_name, waiterName: waiter?.name };
+  return { products, modes, customer, tableNumber: table?.table_name, waiterName: waiter?.name, billedBy: biller?.name ?? null };
 }

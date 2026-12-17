@@ -84,7 +84,9 @@ test('POS checkout saves the applied purchase tier rate and rejects a stale tier
     purchaseWiseDiscounts: { findMany: async () => active ? [{ id: 1n, product_id: 10n, variant_id: 20n }] : [] },
     childPurchaseWiseDiscounts: { findMany: async () => [{ purchase_wise_discount_id: 1n, purchase_qty: 2, sale_price: 250 }] },
     products: { findMany: async () => [], updateMany: async () => ({ count: 1 }) },
-    productVariants: { findMany: async () => [], updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 8 } }) },
+    customers: { findFirst: async () => ({ customer_type: 2, discount: 10 }) },
+    productControls: { findMany: async () => [{ id: 1n, product_id: 10n }] },
+    productVariants: { findMany: async () => [{ id: 20n, product_id: 10n, vip_price: 220 }], updateMany: async () => ({ count: 1 }), aggregate: async () => ({ _sum: { variant_qty: 8 } }) },
     paymentModes: { findMany: async () => [{ id: 1n }] },
     kotBillMast: { findFirst: async () => null, create: async ({ data }: { data: Record<string, unknown> }) => {
       assert.equal(data.table_id, null);
@@ -105,7 +107,26 @@ test('POS checkout saves the applied purchase tier rate and rejects a stale tier
   await save();
   assert.deepEqual(savedLines.map(row => [Number(row.price), Number(row.qty), Number(row.gst_amount)]), [[250, 2, 25]]);
   assert.equal(lines[0]?.price, 290);
+  // Even a lower VIP rate must not replace the configured sale-price scheme.
+  const vipCart = () => service.execute('getKotTempBillItems', account, { customerId: '30' }) as
+    Promise<Array<{ price: unknown; purchaseScheme?: { savings: number }; vipPriceApplied?: boolean }>>;
+  const [tier] = await vipCart();
+  assert.equal(Number(tier?.price), 250);
+  assert.equal(tier?.purchaseScheme?.savings, 80);
+  assert.equal(tier?.vipPriceApplied, undefined);
+  const quote = await service.execute('getKotCustomerDiscount', account, { customerId: 30 }) as { amount: number };
+  assert.equal(quote.amount, 50);
+  await service.execute('saveTakeawayBill', account, {
+    billType: 2, customerId: 30, applyCustomerDiscount: true, totalAmount: 472.5,
+    payment: [{ paymentModeId: 1, amount: 472.5 }],
+  });
+  assert.equal(Number(savedLines[0]?.price), 250);
+  assert.equal(Number(savedLines[0]?.gst_amount), 22.5);
+  Object.assign(lines[0]!, { qty: 1, amount: 290, gst_amount: 14.5 });
+  assert.equal(Number((await vipCart())[0]?.price), 220);
+  Object.assign(lines[0]!, { qty: 2, amount: 580, gst_amount: 29 });
   active = false;
+  assert.equal(Number((await vipCart())[0]?.price), 220);
   await assert.rejects(save(), /Bill totals changed/);
 });
 
@@ -738,6 +759,7 @@ test('KDS item updates persist ticket status for table history', async () => {
   const items = [{ id: 2n, item_status: 1 }, { id: 3n, item_status: 1 }];
   let ticketStatus = 1;
   const database = {
+    $queryRaw: async () => [{ id: account.client.id }],
     $transaction: async (run: (db: unknown) => Promise<unknown>) => run(database),
     products: {findMany: async () => []},
     productVariants: {findMany: async () => []},
@@ -773,7 +795,7 @@ test('KDS item updates persist ticket status for table history', async () => {
 });
 
 test('reprint defaults to the latest saved bill and looks up a previous bill by tenant, date and number', async () => {
-  const archived = { client_id: 7n, bill_date: new Date('2026-12-02T11:00:00Z'), bill_no: '8', bill_mode: 1 };
+  const archived = { client_id: 7n, user_id: 31n, waiter_id: 32n, bill_date: new Date('2026-12-02T11:00:00Z'), bill_no: '8', bill_mode: 1 };
   const current = { ...archived, bill_date: new Date('2026-12-03T11:00:00Z'), bill_no: '9' };
   const find = (bill: typeof current) => async ({ where }: { where: { client_id: bigint; bill_no?: string; bill_date?: { gte: Date; lt: Date } } }) => {
     assert.equal(where.client_id, 7n);
@@ -783,6 +805,10 @@ test('reprint defaults to the latest saved bill and looks up a previous bill by 
   };
   const empty = { findMany: async () => [] };
   const db = {
+    clientUsers: { findFirst: async ({ where }: { where: { client_id: bigint; id: bigint } }) => {
+      assert.equal(where.client_id, 7n);
+      return { name: where.id === 31n ? 'Ravi' : 'Mira' };
+    } },
     kotBillMast: { findFirst: find(current) }, kotPrevBillMast: { findFirst: find(archived) },
     kotPrevBillTran: { findMany: async () => [{ product_id: 4n, qty: 2, price: 30 }] },
     kotBillTran: { findMany: async () => [{ product_id: 4n, qty: 1, price: 30 }] },
@@ -796,9 +822,11 @@ test('reprint defaults to the latest saved bill and looks up a previous bill by 
   assert.deepEqual(await latest('03-12-2026'), { latestBill: { billNumber: '9', billDate: '03-12-2026' } });
   assert.deepEqual(await latest('04-12-2026'), { latestBill: null });
   assert.deepEqual(await latest('02-12-2026'), { latestBill: { billNumber: '8', billDate: '02-12-2026' } });
-  const previous = await lookup('8', '02-12-2026') as { lines: { qty: number }[]; products: unknown[] };
+  const previous = await lookup('8', '02-12-2026') as { billedBy: string; waiterName: string; lines: { qty: number }[]; products: unknown[] };
   assert.equal(previous.lines[0]?.qty, 2);
   assert.equal(previous.products.length, 1);
+  assert.equal(previous.billedBy, 'Ravi');
+  assert.equal(previous.waiterName, 'Mira');
   assert.equal((await lookup('9', '03-12-2026') as { lines: { qty: number }[] }).lines[0]?.qty, 1);
   await assert.rejects(() => lookup('9', '02-12-2026'), /not found/);
   current.bill_mode = 5;

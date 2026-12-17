@@ -1,6 +1,6 @@
 import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
 import { readPrinting } from '../settings/printing.ts';
-import { lockDining } from "./dining-lock.ts";
+import { closeCancelledSession, lockDining } from "./dining-lock.ts";
 import { disabledKotProducts } from "./menu/product-controls.ts";
 import { latestReceipt, receiptLabels } from "./receipts/reprint.ts";
 import { groupTaxBreakup } from "../billing/tax-summary.ts";
@@ -19,6 +19,7 @@ import {
   type BillBusterSelection,
 } from "./bill-buster.ts";
 import { assertCouponEligibility, findKotCoupon, listKotCoupons, priceKotCoupon } from "./coupon.ts";
+import { groupOfferLines, purchaseTiersForCart, type PurchaseTier } from "./offers/purchase-tiers.ts";
 import { priceKotAutomaticOffers, type OfferLine } from "./offers/automatic-offers.ts";
 import {
   decrementVariantStock,
@@ -246,6 +247,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     rows: KotTempTran[],
     exclusiveTax: boolean,
     vip: boolean,
+    saleTiers?: Map<bigint, PurchaseTier>,
   ): Promise<OfferLine[]> {
     if (!vip || !rows.length) return rows;
     const variants = await db.productVariants.findMany({
@@ -264,8 +266,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     );
     if (!prices.size) return rows;
 
+    const tiers = saleTiers ?? await purchaseTiersForCart(db, clientId, groupOfferLines(rows), businessCalendarDay());
     const draft = rows.map((row) => {
-      const vipPrice = prices.get(`${row.product_id}:${row.variant_id}`);
+      const vipPrice = tiers.has(row.id) ? undefined : prices.get(`${row.product_id}:${row.variant_id}`);
       const gross =
         vipPrice == null
           ? cents(Number(row.amount))
@@ -332,23 +335,22 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     const customer = customerId
       ? await this.activeCustomer(this.p, a.client.id, customerId)
       : null;
-    return this.priceCustomerCart(a, rows, settings, customer);
+    return this.priceCustomerCart(this.p, a.client.id, rows, settings, customer?.vip ?? false);
   }
 
   private async priceCustomerCart(
-    a: Account,
+    db: Prisma.TransactionClient,
+    clientId: bigint,
     rows: KotTempTran[],
     settings: Parameters<typeof priceKotAutomaticOffers>[3],
-    customer: Awaited<ReturnType<PrismaKotAdvancedStore["activeCustomer"]>> | null,
+    vip: boolean,
   ) {
-    const priced = await this.vipRows(
-      this.p,
-      a.client.id,
-      rows,
-      settings?.exclusive_gst_billing === 1,
-      customer?.vip ?? false,
-    );
-    return priceKotAutomaticOffers(this.p, a.client.id, priced, settings);
+    const now = new Date();
+    const saleTiers = vip
+      ? await purchaseTiersForCart(db, clientId, groupOfferLines(rows), businessCalendarDay(now))
+      : undefined;
+    const priced = await this.vipRows(db, clientId, rows, settings?.exclusive_gst_billing === 1, vip, saleTiers);
+    return priceKotAutomaticOffers(db, clientId, priced, settings, now, saleTiers);
   }
 
   // Preview and checkout must use the same discounted lines for complimentary eligibility.
@@ -476,18 +478,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const settings = await t.billingSettings.findFirst({
           where: { client_id: a.client.id },
         });
-        const vipRows = await this.vipRows(
-          t,
-          a.client.id,
-          rows,
-          settings?.exclusive_gst_billing === 1,
-          customerPricing?.vip ?? false,
-        );
-        const offerRows = await priceKotAutomaticOffers(
-          t,
-          a.client.id,
-          vipRows,
-          settings,
+        const offerRows = await this.priceCustomerCart(
+          t, a.client.id, rows, settings, customerPricing?.vip ?? false,
         );
         const productGifts = offerRows.flatMap((row) =>
           row.productOfferGift ? [row.productOfferGift] : [],
@@ -889,6 +881,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const kotId = big(x.kotId);
         return this.p.$transaction(
           async (t) => {
+            if (status === 5) await lockDining(t, c);
             const kotWhere = { id: kotId, client_id: c };
             const lineWhere = {
               id: big(x.kotTranId),
@@ -931,7 +924,15 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               where: { id: kotId },
               data: { kot_status: kotStatus, updated_by: u, updated_at: now },
             });
-            return { status, ...(status === 5 ? await orderPrint(t, kot, [line.id]) : {}) };
+            if (status !== 5) return { status };
+            const closedSession = kotStatus === 5 && kot.table_session_id != null && kot.direct_bill_id == null
+              ? await closeCancelledSession(t, c, kot.table_session_id, u, now)
+              : null;
+            return {
+              status,
+              ...(closedSession ? { closedSession } : {}),
+              ...await orderPrint(t, kot, [line.id]),
+            };
           },
           { isolationLevel: "Serializable" },
         );
@@ -1081,18 +1082,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           this.p.billingSettings.findFirst({ where: { client_id: c } }),
           this.temp(a),
         ]);
-        const vipRows = await this.vipRows(
-          this.p,
-          c,
-          rows.filter((row) => row.table_session_id === sessionId),
-          settings?.exclusive_gst_billing === 1,
-          vip,
-        );
-        const offerRows = await priceKotAutomaticOffers(
-          this.p,
-          c,
-          vipRows,
-          settings,
+        const offerRows = await this.priceCustomerCart(
+          this.p, c, rows.filter((row) => row.table_session_id === sessionId), settings, vip,
         );
         const priced = await this.customerDiscount(
           this.p,
@@ -1177,7 +1168,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           if (session && cart.length && !table) throw new Error("Table session not found.");
           const customerId = session ? table?.customer_id : opt(x.customerId);
           const customer = customerId ? await this.activeCustomer(this.p, c, customerId) : null;
-          const rows = await this.priceCustomerCart(a, cart, settings, customer);
+          const rows = await this.priceCustomerCart(this.p, c, cart, settings, customer?.vip ?? false);
           if (o === "getKotComplimentary") {
             const exclusiveTax = settings?.exclusive_gst_billing === 1;
             const { lines, gross } = await this.priceCheckoutOffers(this.p, c, rows, x, exclusiveTax, customer);
