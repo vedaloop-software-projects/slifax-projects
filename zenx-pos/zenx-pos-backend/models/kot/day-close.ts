@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import type { Account } from "../auth/contracts.ts";
 import {
   businessCalendarDay,
@@ -47,6 +47,8 @@ async function buildReport(db: Db, a: Account, date: Date) {
     arrivals,
     expenses,
     heads,
+    comboLines,
+    complimentaryLogs,
   ] = await Promise.all([
     db.kotBillMast.findMany({
       where: { client_id, bill_date: range },
@@ -117,6 +119,33 @@ async function buildReport(db: Db, a: Account, date: Date) {
       where: { client_id },
       select: { id: true, expense_head: true },
     }),
+    db.kotBillTran.findMany({
+      where: {
+        client_id,
+        bill_date: range,
+        combo_snapshot: { not: Prisma.DbNull },
+      },
+      select: {
+        bill_no: true,
+        bill_date: true,
+        combo_snapshot: true,
+        qty: true,
+        price: true,
+        discount_amount: true,
+      },
+    }),
+    db.audits.findMany({
+      where: {
+        client_id,
+        type: "add",
+        created_at: range,
+        description: {
+          startsWith: "KOT bill ",
+          contains: "complimentary rule #",
+        },
+      },
+      select: { description: true, created_at: true },
+    }),
   ]);
   const names = new Map(staff.map((x) => [x.id, x.name]));
   const headNames = new Map(heads.map((x) => [x.id, x.expense_head]));
@@ -127,6 +156,55 @@ async function buildReport(db: Db, a: Account, date: Date) {
   const balances = new Map(
     active.map((b) => [billKey(b), cents(b.grand_total)])
   );
+
+  // A combo is already part of sales. Report its line value separately without
+  // allocating whole-bill complimentary adjustments to individual products.
+  const comboBills = new Set<string>();
+  const comboGroups = new Map<string, { qty: number; amount: number }>();
+  let comboAmount = 0,
+    comboQty = 0;
+  for (const line of comboLines) {
+    const id = billKey(line);
+    if (!balances.has(id) || !line.combo_snapshot) continue;
+    const name = String(
+      (line.combo_snapshot as { name?: string }).name || "Combo"
+    );
+    const qty = Number(line.qty);
+    const value = cents(Number(line.price) * qty) - cents(line.discount_amount);
+    const row = comboGroups.get(name) ?? { qty: 0, amount: 0 };
+    row.qty += qty;
+    row.amount += value;
+    comboGroups.set(name, row);
+    comboBills.add(id);
+    comboAmount += value;
+    comboQty += qty;
+  }
+  // Older checkout messages recorded the rule and amount but no item count.
+  const compBills = new Set<string>();
+  const rules = new Map<string, { bills: number; amount: number }>();
+  let compAmount = 0,
+    compQty = 0,
+    unknownQty = false,
+    wholeBills = 0;
+  for (const log of complimentaryLogs) {
+    const match =
+      /^KOT bill (\d+) saved with .*?complimentary rule #\d+ \(([\s\S]*)\), amount (\d+\.\d{2})(?:, (whole bill|item qty (\d+)))?$/.exec(
+        log.description
+      );
+    if (!match || !log.created_at) continue;
+    const id = billKey({ bill_no: match[1], bill_date: log.created_at });
+    if (!balances.has(id) || compBills.has(id)) continue;
+    compBills.add(id);
+    const name = match[2] || "Complimentary";
+    const row = rules.get(name) ?? { bills: 0, amount: 0 };
+    row.bills++;
+    row.amount += cents(match[3]);
+    rules.set(name, row);
+    compAmount += cents(match[3]);
+    if (match[4] === "whole bill") wholeBills++;
+    else if (match[5]) compQty += Number(match[5]);
+    else unknownQty = true;
+  }
   const sums = new Map<string, number>();
   for (const p of payments) {
     const id = billKey(p);
@@ -202,6 +280,27 @@ async function buildReport(db: Db, a: Account, date: Date) {
       : null,
     closedAt: closed?.updated_at?.toISOString() ?? null,
     sales: total,
+    combos: {
+      bills: comboBills.size,
+      quantity: comboQty,
+      amount: comboAmount / 100,
+      rows: Array.from(comboGroups, ([name, row]) => ({
+        name,
+        quantity: row.qty,
+        amount: row.amount / 100,
+      })),
+    },
+    complimentary: {
+      bills: compBills.size,
+      quantity: unknownQty ? null : compQty,
+      wholeBills: unknownQty ? null : wholeBills,
+      amount: compAmount / 100,
+      rows: Array.from(rules, ([name, row]) => ({
+        name,
+        bills: row.bills,
+        amount: row.amount / 100,
+      })),
+    },
     bills,
     kots,
     done,

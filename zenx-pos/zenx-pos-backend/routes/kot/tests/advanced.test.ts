@@ -1189,11 +1189,15 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
   const date='10-01-2025',bill_date=new Date('2025-01-10T09:00:00Z')
   const empty={findMany:async()=>[]}
   const bill={bill_date,bill_no:'1',bill_type:2,bill_mode:1,grand_total:102.35,waiter_id:null,subtotal:100,tax:2.35}
+  let compSuffix=', item qty 2'
   const pending={kot_status:2,waiter_id:null}
   let closed:unknown=null, snapshot:unknown=null
   const db={
     $transaction:async(fn:(tx:unknown)=>unknown)=>fn(db),$queryRaw:async()=>[],
-    audits:{findFirst:async()=>snapshot,create:async({data}:{data:{type:string}})=>{if(data.type.startsWith('restaurant_close_'))snapshot=data}},
+    kotBillTran:{findMany:async()=>['1','2'].flatMap(bill_no=>[1,2].map(qty=>({
+      bill_no,bill_date,qty,price:22.5,discount_amount:1,combo_snapshot:{name:'Lunch'}
+    })))},
+    audits:{findMany:async()=>['1','2'].map(n=>({created_at:bill_date,description:'KOT bill '+n+' saved with complimentary rule #5 (Staff meal), amount 10.35'+compSuffix})),findFirst:async()=>snapshot,create:async({data}:{data:{type:string}})=>{if(data.type.startsWith('restaurant_close_'))snapshot=data}},
     dayCloseDetails:{
       findFirst:async({where}:{where:{day_close_date:{gte?:Date,lt?:Date}}})=>where.day_close_date.gte&&where.day_close_date.lt?closed:null,
       create:async({data}:{data:unknown})=>{closed=data}
@@ -1219,8 +1223,16 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
   const result=await report()
   assert.equal(result.collection,102.35)
   assert.equal(result.expected,112.2)
+  assert.equal(result.sales,102.35)
+  assert.deepEqual(result.combos,{bills:1,quantity:3,amount:65.5,rows:[{name:'Lunch',quantity:3,amount:65.5}]})
+  assert.deepEqual(result.complimentary,{bills:1,quantity:2,wholeBills:0,amount:10.35,rows:[{name:'Staff meal',bills:1,amount:10.35}]})
   assert.equal(result.bills,1)
+  compSuffix=''
+  assert.deepEqual((await report()).complimentary,{bills:1,quantity:null,wholeBills:null,amount:10.35,rows:[{name:'Staff meal',bills:1,amount:10.35}]})
+  compSuffix=', whole bill'
+  assert.deepEqual((await report()).complimentary,{bills:1,quantity:0,wholeBills:1,amount:10.35,rows:[{name:'Staff meal',bills:1,amount:10.35}]})
   await close()
+  assert.deepEqual((await report()).combos,result.combos)
   bill.grand_total=500
   assert.equal((await report()).sales,102.35)
   await assert.rejects(close(),/already closed/)
