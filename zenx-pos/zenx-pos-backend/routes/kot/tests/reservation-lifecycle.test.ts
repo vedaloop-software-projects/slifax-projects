@@ -1,7 +1,7 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Account } from "../../../models/auth/contracts.ts";
-import { defaultDiningPolicy } from "../../../models/kot/dining-policy.ts";
+import { defaultDiningPolicy } from "../../../models/kot/dining/policy.ts";
 import { PrismaKotAdvancedStore } from "../../../models/kot/advanced-store.ts";
 import { PrismaKotStore } from "../../../models/kot/prisma-store.ts";
 
