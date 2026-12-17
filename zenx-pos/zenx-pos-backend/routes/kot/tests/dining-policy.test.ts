@@ -15,7 +15,7 @@ test("reservation policy defaults and persisted snapshots are independent of lat
   assert.equal(window.holdFrom.toISOString(), "2026-12-02T14:15:00.000Z");
   assert.equal(window.earlyFrom.toISOString(), "2026-12-02T14:00:00.000Z");
   assert.equal(window.lateUntil.toISOString(), "2026-12-02T14:45:00.000Z");
-  assert.equal(window.endsAt.toISOString(), "2026-12-02T16:00:00.000Z");
+  assert.equal(window.endsAt.toISOString(), "2026-12-02T15:45:00.000Z");
   assert.equal(window.policy.autoReleaseNoShow, false);
 });
 
@@ -27,8 +27,17 @@ test("consecutive reservation holds permit equality and reject a one-minute over
   };
   const first = reservationWindow(booking);
   const second = reservationWindow({
-    ...booking, hold_until: null, reservation_time: new Date("2026-12-02T17:00:00Z"),
+    ...booking, hold_until: null, reservation_time: new Date("2026-12-02T16:45:00Z"),
   });
   assert.equal(windowsOverlap(first.holdFrom, first.endsAt, second.holdFrom, second.endsAt), false);
   assert.equal(windowsOverlap(first.holdFrom, first.endsAt, new Date(+second.holdFrom - 60_000), second.endsAt), true);
+});
+
+test("a 17:30 reservation allows 19:30 even with a legacy cleaning buffer", () => {
+  const slot = (time: string) => reservationWindow({
+    reservation_time: new Date("2026-12-02T" + time + ":00Z"),
+    duration_minutes: 90, dining_policy: { ...defaultDiningPolicy, cleaningMinutes: 15 }, hold_until: null,
+  });
+  assert.equal(+slot("17:30").endsAt, +slot("19:30").holdFrom);
+  assert.ok(slot("19:29").holdFrom < slot("17:30").endsAt);
 });
