@@ -1,3 +1,4 @@
+import { restaurantReport, validateDay, closeRestaurant } from './day-close.ts';
 import { menuCombos, resolveCombo, comboData, selectionKey, snapshot, stockRows, type Selection } from './combos.ts'
 import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
 import { readPrinting } from '../settings/printing.ts';
@@ -587,8 +588,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const paid = payments.reduce((sum, payment) => sum + payment.amount, 0);
         if (table ? cents(paid) !== cents(total) : Math.abs(paid - total) > 0.011)
           throw new Error("Payment total must equal bill total.");
-        const now = new Date(),
-          last = await t.kotBillMast.findFirst({
+        const now = new Date();
+        if (await t.dayCloseDetails.findFirst({where:{client_id:a.client.id,day_close_date:range(now)}}))
+          throw new Error('Day is already closed.');
+        const last = await t.kotBillMast.findFirst({
             where: {
               client_id: a.client.id,
               ...(settings?.reset_bill_no_after_day_close === 1
@@ -1740,6 +1743,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         });
       case "getKotDayCloseReport": {
         const d = asDate(x.date);
+        if (x.summary) {
+          validateDay(d,x.date)
+          return restaurantReport(this.p,a,d)
+        }
         if (x.latestBillOnly) return { latestBill: await latestReceipt(this.p, c, d) };
         const [sales, bills, payments] = await Promise.all([
             this.p.kotBillMast.aggregate({
@@ -1773,26 +1780,13 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       case "kotDayClose":
         return this.p.$transaction(
           async (t) => {
-            const now = new Date();
-            if (
-              await t.dayCloseDetails.findFirst({
-                where: { client_id: c, day_close_date: range(now) },
-              })
-            )
-              throw new Error("Day is already closed.");
-            await t.dayCloseDetails.create({
-              data: {
-                client_id: c,
-                user_id: u,
-                day_close_date: now,
-                created_at: now,
-                updated_at: now,
-              },
-            });
-            await t.audits.create({
-              data: audit(a, "day_close", "KOT day closed", now),
-            });
-            return { closedAt: now };
+            await lockDining(t,c)
+            const now = new Date()
+            const date = x.date ? asDate(x.date) : now
+            if (x.date) validateDay(date,x.date,now)
+            const result = await closeRestaurant(t,a,date,now)
+            await t.audits.create({data:audit(a,"day_close","KOT day closed",now)})
+            return result
           },
           { isolationLevel: "Serializable" },
         );
