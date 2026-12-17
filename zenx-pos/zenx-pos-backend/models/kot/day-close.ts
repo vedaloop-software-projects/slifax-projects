@@ -1,3 +1,4 @@
+import { restaurantDayStatus, requireOpenDay } from './dining/day-status.ts';
 import { Prisma } from "@prisma/client";
 import type { Account } from "../auth/contracts.ts";
 import {
@@ -402,6 +403,7 @@ export async function closeRestaurant(
     })
   )
     throw new Error("Day is earlier than the last close.");
+  requireOpenDay(await restaurantDayStatus(db, client_id, date));
   const stamp = businessDateText(now) === report.date ? now : date;
   await db.dayCloseDetails.create({
     data: {

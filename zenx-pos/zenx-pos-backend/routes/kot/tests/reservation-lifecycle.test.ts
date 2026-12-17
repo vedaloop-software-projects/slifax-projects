@@ -32,6 +32,7 @@ function restaurant() {
     return row[key] === condition;
   });
   const collection = (rows: Row[]) => ({
+    aggregate: async () => ({ _min: { bill_date: null, kot_date: null, checkin_time: null } }),
     findFirst: async ({ where }: Row) => rows.find(row => matches(row, where)) ?? null,
     findMany: async ({ where }: Row) => rows.filter(row => matches(row, where)).slice()
       .sort((a, b) => +a.reservation_time - +b.reservation_time),

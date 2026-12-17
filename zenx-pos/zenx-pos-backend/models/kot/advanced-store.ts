@@ -1,3 +1,4 @@
+import { restaurantDayStatus, requireOpenDay } from './dining/day-status.ts';
 import { restaurantReport, validateDay, closeRestaurant } from './day-close.ts';
 import { menuCombos, resolveCombo, comboData, selectionKey, snapshot, stockRows, type Selection } from './combos.ts'
 import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
@@ -33,6 +34,7 @@ import type {
   KotAdvancedStore,
 } from "./advanced-contracts.ts";
 import {
+  businessDateText,
   businessCalendarDay,
   businessDayRange,
   zonedTime,
@@ -760,17 +762,27 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
   ): Promise<unknown> {
     const c = a.client.id,
       u = a.user.id;
-    // Orders and bills stop once today's business day is closed (same rule as retail billing).
-    if (
-      dayCloseBlocked.has(o) &&
-      (await this.p.dayCloseDetails.findFirst({
-        where: { client_id: c, day_close_date: range(new Date()) },
-        select: { id: true },
-      }))
-    )
-      throw new Error(
-        "Day is already closed. Billing resumes on the next business date.",
-      );
+    if (o === "getKotDayCloseReport" && x.statusOnly) {
+      const status = await restaurantDayStatus(this.p, c);
+      const session = status.pendingDate && x.settlementSessionId
+        ? await this.p.tableSessions.findFirst({
+            where: {client_id:c, id:big(x.settlementSessionId), session_status:1, checkout_time:null},
+            select:{checkin_time:true},
+          }) : null;
+      return {...status, canSettle: !!session?.checkin_time && businessDateText(session.checkin_time) === status.pendingDate};
+    }
+    if (dayCloseBlocked.has(o)) {
+      const status = await restaurantDayStatus(this.p,c);
+      // Existing tables need a way to pay before their business day can close.
+      if (status.pendingDate && (o === "addToTemp" || o === "saveTableBill")) {
+        const session = await this.p.tableSessions.findFirst({
+          where:{client_id:c, session_status:1,checkout_time:null,
+            ...(x.tableSessionId ? {id:big(x.tableSessionId)} : {table_id:big(x.tableId)})},
+          select:{checkin_time:true},
+        });
+        requireOpenDay(status, session?.checkin_time);
+      } else requireOpenDay(status);
+    }
     switch (o) {
       case "addMoreItems":
         return this.p.$transaction(
