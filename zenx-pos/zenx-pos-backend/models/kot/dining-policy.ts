@@ -5,7 +5,8 @@ const minutes = z.number().int().min(0).max(1440);
 export const diningPolicySchema = z.object({
   enabled: z.boolean(),
   diningMinutes: minutes.min(1),
-  cleaningMinutes: minutes,
+  // Keep accepting legacy settings and booking snapshots without adding a cleaning gap.
+  cleaningMinutes: minutes.default(0).transform((): number => 0),
   holdMinutes: minutes,
   graceMinutes: minutes,
   allowEarlyCheckIn: z.boolean(),
@@ -17,7 +18,7 @@ export type DiningPolicy = z.infer<typeof diningPolicySchema>;
 export const defaultDiningPolicy: DiningPolicy = {
   enabled: true,
   diningMinutes: 90,
-  cleaningMinutes: 15,
+  cleaningMinutes: 0,
   holdMinutes: 15,
   graceMinutes: 15,
   allowEarlyCheckIn: true,
