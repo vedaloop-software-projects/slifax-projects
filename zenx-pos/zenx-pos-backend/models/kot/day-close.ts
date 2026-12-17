@@ -81,7 +81,7 @@ async function buildReport(db: Db, a: Account, date: Date) {
     }),
     db.kotMast.findMany({
       where: { client_id, kot_date: calendar },
-      select: { kot_status: true, waiter_id: true },
+      select: { kot_status: true, waiter_id: true, kot_no: true, table_id: true },
     }),
     db.kotTran.count({
       where: {
@@ -96,7 +96,7 @@ async function buildReport(db: Db, a: Account, date: Date) {
     }),
     db.tables.findMany({
       where: { client_id, status: 1, trash: 0 },
-      select: { id: true, table_under_maintenance: true },
+      select: { id: true, table_name: true, table_under_maintenance: true },
     }),
     db.tableSessions.findMany({
       where: {
@@ -109,7 +109,7 @@ async function buildReport(db: Db, a: Account, date: Date) {
     }),
     db.tableReservations.findMany({
       where: { client_id, reservation_status: 1, reservation_time: range },
-      select: { table_id: true },
+      select: { table_id: true, id: true, reservation_time: true },
     }),
     db.expenses.findMany({
       where: { client_id, transaction_date: calendar, status: 1, trash: 0 },
@@ -249,6 +249,20 @@ async function buildReport(db: Db, a: Account, date: Date) {
       | "round_off_value"
   ) => active.reduce((s, b) => s + cents(b[field]), 0) / 100;
   const occupied = new Set(sessions.map((x) => x.table_id));
+  const tableNames = new Map(tables.map(t => [t.id, t.table_name]));
+  const tableName = (id: bigint) => tableNames.get(id) || "Table #" + id;
+  const pendingItems = {
+    pending: tickets.filter(t => t.kot_status !== 4 && t.kot_status !== 5)
+      .map(t => ({ label: "KOT #" + t.kot_no, table: t.table_id ? tableName(t.table_id) : null })),
+    unbilled: Array.from(occupied, id => ({ label: tableName(id) })),
+    incomplete: active.flatMap(b => {
+      const difference = balances.get(billKey(b));
+      return difference ? [{ label: "Bill #" + b.bill_no, difference: difference / 100 }] : [];
+    }),
+    arrivals: arrivals.map(r => ({
+      label: "Reservation #" + r.id, table: tableName(r.table_id), at: r.reservation_time.toISOString(),
+    })),
+  };
   const reserved = new Set(arrivals.map((x) => x.table_id));
   const cash =
     Array.from(sums).reduce(
@@ -324,7 +338,8 @@ async function buildReport(db: Db, a: Account, date: Date) {
         !t.table_under_maintenance && !occupied.has(t.id) && !reserved.has(t.id)
     ).length,
     arrivals: arrivals.length,
-    incomplete: Array.from(balances.values()).filter((n) => n !== 0).length,
+    incomplete: pendingItems.incomplete.length,
+    pendingItems,
     collection: Array.from(sums.values()).reduce((s, n) => s + n, 0) / 100,
     payments: Array.from(sums, ([name, n]) => [name, n / 100]),
     entries,
