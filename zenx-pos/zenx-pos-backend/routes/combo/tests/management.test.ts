@@ -8,7 +8,20 @@ import { createDatabase } from '../../../models/database/client.ts'
 import { loadDatabaseConfig } from '../../../models/database/config.ts'
 import type { AuthStore } from '../../../models/auth/contracts.ts'
 import { ApiError, type AuthService } from '../../auth/service.ts'
-import { createComboRouter } from '../router.ts'
+import { createComboRouter, comboGroupSchema } from '../router.ts'
+
+test('group prices default to zero and reject invalid or duplicate options', () => {
+  const group = { name: 'Drink', min: 1, max: 1 }
+  const legacy = comboGroupSchema.parse({ ...group, variantIds: ['31'] })
+  assert.equal(legacy.options[0].extraPrice.toFixed(2), '0.00')
+  const option = { variantId: '31', extraPrice: '42.50' }
+  const priced = comboGroupSchema.parse({ ...group, options: [option] })
+  assert.equal(priced.options[0].extraPrice.toFixed(2), '42.50')
+  for (const extraPrice of [-1, '0.001', 'bad']) {
+    assert.equal(comboGroupSchema.safeParse({ ...group, options: [{ ...option, extraPrice }] }).success, false)
+  }
+  assert.equal(comboGroupSchema.safeParse({ ...group, options: [option, option] }).success, false)
+})
 
 const url = process.env.COMBO_TEST_DATABASE_URL
 
@@ -20,15 +33,18 @@ test('combo SQL and API persist definitions across restart, isolate tenants, and
   t.after(() => initial.close())
   const fixture = [
     `CREATE TABLE products (id BIGINT UNSIGNED PRIMARY KEY, client_id BIGINT UNSIGNED, product_full_name VARCHAR(255),
-      product_image VARCHAR(255), status TINYINT DEFAULT 1, trash TINYINT DEFAULT 0)`,
+      tax_id BIGINT DEFAULT 1, product_image VARCHAR(255), status TINYINT DEFAULT 1, trash TINYINT DEFAULT 0)`,
     `CREATE TABLE product_variants (id BIGINT UNSIGNED PRIMARY KEY, product_id BIGINT UNSIGNED, client_id BIGINT UNSIGNED,
       pack_size VARCHAR(255), variant_code VARCHAR(255), sale_price DOUBLE, status TINYINT DEFAULT 1, trash TINYINT DEFAULT 0)`,
-    'CREATE TABLE product_controls (product_id BIGINT UNSIGNED, client_id BIGINT UNSIGNED, is_combo TINYINT)',
+    'CREATE TABLE taxes (id BIGINT PRIMARY KEY, client_id BIGINT, tax_name VARCHAR(100), tax_percent DOUBLE)',
+    "INSERT INTO taxes VALUES (1,1,'GST',5)",
+    'CREATE TABLE product_controls (product_id BIGINT UNSIGNED, client_id BIGINT UNSIGNED, is_combo TINYINT, allow_discount TINYINT DEFAULT 1)',
     "INSERT INTO products (id,client_id,product_full_name) VALUES (1,1,'Meal'),(2,1,'Fries'),(3,1,'Cola'),(4,2,'Other tenant')",
     "INSERT INTO product_variants (id,product_id,client_id,pack_size,variant_code,sale_price) VALUES (11,1,1,'Small','M1',80),(12,1,1,'Large','M2',100),(21,2,1,'Single','F1',30),(31,3,1,'Can','C1',20),(41,4,2,'Single','O1',10)",
-    'INSERT INTO product_controls VALUES (1,1,1),(2,1,0),(3,1,0),(4,2,0)',
+    'INSERT INTO product_controls (product_id,client_id,is_combo) VALUES (1,1,1),(2,1,0),(3,1,0),(4,2,0)',
   ]
-  const ddl = await readFile(new URL('../../../../deploy/sql/20261123_combo_management.sql', import.meta.url), 'utf8')
+  const ddl = await readFile(new URL('../../../../deploy/sql/20261123_combo_management.sql', import.meta.url), 'utf8') + '\n' +
+    await readFile(new URL('../../../../deploy/sql/20261217_combo_option_prices.sql', import.meta.url), 'utf8')
   for (const statement of [...fixture, ...ddl.split(';').map(sql => sql.trim()).filter(Boolean)]) {
     await initial.prisma.$executeRawUnsafe(statement)
   }
@@ -83,6 +99,9 @@ test('combo SQL and API persist definitions across restart, isolate tenants, and
     items: [{ variantId: '21', quantity: 2 }],
   }
   const saved = await post('addCombo', { ...fixed, description: '', originalPrice: 999 })
+  assert.equal(saved.sellingPrice, '80.00')
+  assert.equal(saved.parent.taxPercent, 5)
+  assert.equal(saved.parent.allowDiscount, true)
   assert.equal(saved.description, '')
   assert.equal(saved.originalPrice, '60.00')
   await post('addCombo', fixed, 409)
@@ -96,6 +115,7 @@ test('combo SQL and API persist definitions across restart, isolate tenants, and
   assert.equal(customizable.originalPrice, null)
   const catalog = createDatabase(config)
   try {
+    await catalog.prisma.$executeRaw`UPDATE product_variants SET sale_price = 149.5 WHERE id = 12`
     await catalog.prisma.$executeRaw`UPDATE products SET product_full_name = 'Lunch 100%_Special' WHERE id = 1 AND client_id = 1`
   } finally {
     await catalog.close()
@@ -109,6 +129,8 @@ test('combo SQL and API persist definitions across restart, isolate tenants, and
   assert.deepEqual(renamed.items, [{ itemId: '21', quantity: 2 }])
   assert.deepEqual((await after('getComboById', { id: customizable.id })).groups[0].itemIds, ['21', '31'])
   const matches = await after('getCombos', { search: '100%_Special', type: 'customizable', status: 0 })
+  assert.equal(matches.rows[0].sellingPrice, '149.50')
+  assert.equal((await after('getComboById', { id: customizable.id })).sellingPrice, '149.50')
   assert.equal(matches.pagination.total, 1)
   assert.equal(matches.rows[0].id, customizable.id)
   assert.equal(matches.rows[0].comboName, renamed.comboName)
@@ -124,7 +146,8 @@ test('combo SQL and API persist definitions across restart, isolate tenants, and
   assert.equal(edited.originalPrice, '20.00')
   assert.equal(edited.status, 0)
   const editedCustom = await after('updateCombo', { ...custom, id: customizable.id,
-    groups: [{ name: 'Optional drink', min: 0, max: 1, variantIds: ['31'] }] })
+    groups: [{ name: 'Optional drink', min: 0, max: 1, options: [{ variantId: '31', extraPrice: '25.50' }] }] })
+  assert.equal(editedCustom.groups[0].options[0].extraPrice, '25.50')
   assert.equal(editedCustom.groups[0].min, 0)
   assert.deepEqual(editedCustom.groups[0].itemIds, ['31'])
   await after('archiveCombo', { id: saved.id })

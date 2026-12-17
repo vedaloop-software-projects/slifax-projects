@@ -1,3 +1,4 @@
+import { snapshot } from '../combos.ts'
 import type { Prisma, KotMast } from '@prisma/client';
 import { readPrinting } from '../../settings/printing.ts';
 
@@ -20,7 +21,7 @@ export async function ticketRows(db: Db, c: bigint, kots: KotMast[], lineIds?: b
   }));
 }
 
-type Line = { product_id: bigint; variant_id: bigint; qty: unknown; price: unknown;
+type Line = { combo_snapshot?: unknown; product_id: bigint; variant_id: bigint; qty: unknown; price: unknown;
   id?: bigint; item_status?: number; remarks?: string | null; amount?: unknown };
 
 export async function printLines(db: Db, c: bigint, items: Line[]) {
@@ -31,6 +32,7 @@ export async function printLines(db: Db, c: bigint, items: Line[]) {
     where: { client_id: c, id: { in: items.map(x => x.variant_id) } },
   });
   return items.map(x => ({
+    ...(x.combo_snapshot ? { combo: snapshot(x.combo_snapshot) } : {}),
     kotTranId: Number(x.id ?? 0), productId: Number(x.product_id),
     categoryId: Number(products.find(p => p.id === x.product_id)?.category_id) || null,
     productFullName: products.find(p => p.id === x.product_id)?.product_full_name ?? null,

@@ -18,6 +18,7 @@ type PricingSettings =
   | null
   | undefined;
 export type OfferLine = HappyHourLine & {
+  comboDiscountBlocked?: boolean;
   productOffer?: {
     amount: number;
     percentage: number | null;
