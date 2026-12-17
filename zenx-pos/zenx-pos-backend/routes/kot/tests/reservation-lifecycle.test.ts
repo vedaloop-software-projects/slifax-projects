@@ -223,12 +223,12 @@ test("paid checkout makes an unreserved table available for the next session", a
 });
 
 test("walk-in exactly fits before a hold, overrun preserves occupancy, checkout releases occupancy during a hold", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: instant("12:01") });
+  t.mock.timers.enable({ apis: ["Date"], now: instant("12:16") });
   const { store, sessions } = restaurant();
   assert.equal(await store.createReservation(account, booking("14:00")), "created");
   const walkIn = { tableId: 1n, persons: 3, items: [], remarks: null, requestKey: "walk-in" };
   assert.equal(await store.startSession(account, walkIn), "reserved");
-  t.mock.timers.setTime(+instant("12:00"));
+  t.mock.timers.setTime(+instant("12:15"));
   const started = await store.startSession(account, walkIn);
   assert.equal(typeof started, "object");
   assert.deepEqual(await store.startSession(account, walkIn), started);
@@ -254,7 +254,7 @@ test("walk-in exactly fits before a hold, overrun preserves occupancy, checkout 
 });
 
 test("a custom hold length agrees across table layout, walk-in enforcement, and reservation check-in", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: instant("12:40") });
+  t.mock.timers.enable({ apis: ["Date"], now: instant("12:50") });
   const { store, customize, sessions } = restaurant();
   customize({ holdMinutes: 25, diningMinutes: 45, cleaningMinutes: 10, allowEarlyCheckIn: false });
   assert.equal(await store.createReservation(account, booking("14:00")), "created");
@@ -265,7 +265,7 @@ test("a custom hold length agrees across table layout, walk-in enforcement, and 
   assert.equal(early?.walkInAllowed, true);
   assert.equal(early?.nextReservation?.holdFrom.toISOString(), instant("13:35").toISOString());
 
-  t.mock.timers.setTime(+instant("12:41"));
+  t.mock.timers.setTime(+instant("12:51"));
   assert.equal((await table())?.walkInAllowed, false);
   assert.equal(await store.startSession(account, walkIn), "reserved");
   t.mock.timers.setTime(+instant("13:35"));
@@ -300,7 +300,7 @@ test("early check-in, grace expiry, hold extension, cancellation, and automatic 
   assert.equal(await store.markReservationNoShow(account, 2n), true);
   customize({ autoReleaseNoShow: false });
   assert.equal(await store.createReservation(account, booking("15:00", 2n)), "created");
-  assert.equal(await store.createReservation(account, booking("17:30", 2n)), "created");
+  assert.equal(await store.createReservation(account, booking("17:24", 2n)), "created");
   assert.equal(await store.extendReservationHold(account, 3n, instant("15:40")), "conflict");
   assert.equal(await store.cancelReservation(account, 4n, null), true);
   assert.equal(await store.extendReservationHold(account, 3n, instant("15:40")), "updated");
