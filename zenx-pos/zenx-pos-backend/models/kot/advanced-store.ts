@@ -711,7 +711,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const benefits = [
           coupon && `coupon #${coupon.id}, amount ${coupon.discountAmount.toFixed(2)}`,
           billBuster && `Bill Buster #${(x.billBuster as BillBusterSelection).schemeId}, amount ${billBuster.amount.toFixed(2)}`,
-          complimentary && `complimentary rule #${complimentary.id} (${complimentary.name}), amount ${complimentary.amount.toFixed(2)}`,
+          complimentary && `complimentary rule #${complimentary.id} (${complimentary.name}), amount ${complimentary.amount.toFixed(2)}, ${complimentary.type === "bill" ? "whole bill" : "item qty " + (x.complimentary as ComplimentarySelection).quantity}`,
         ].filter(Boolean);
         const message = `KOT bill ${billNo} saved` + (benefits.length ? " with " + benefits.join(" and ") : "");
         await t.audits.create({ data: audit(a, "add", message, now) });
