@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import type { Account } from "../../../models/auth/contracts.ts";
 import { defaultDiningPolicy } from "../../../models/kot/dining-policy.ts";
+import { PrismaKotAdvancedStore } from "../../../models/kot/advanced-store.ts";
 import { PrismaKotStore } from "../../../models/kot/prisma-store.ts";
 
 const account = { client: { id: 7n }, user: { id: 3n } } as Account;
@@ -12,6 +13,10 @@ function restaurant() {
   const bookings: Row[] = [];
   const sessions: Row[] = [];
   const kots: Row[] = [];
+  const items: Row[] = [];
+  const drafts: Row[] = [];
+  const bills: Row[] = [];
+  const archivedBills: Row[] = [];
   const tables = [1n, 2n].map(id => ({ id, capacity: 6, table_under_maintenance: 0, floor_id: 1n, table_type_id: 1n }));
   let policy = { ...defaultDiningPolicy };
   let locks = 0;
@@ -59,7 +64,14 @@ function restaurant() {
     tableReservations: collection(bookings),
     tableSessions: collection(sessions),
     kotMast: { ...collection(kots), count: async ({ where }: Row) => kots.filter(row => matches(row, where)).length },
-    kotTran: collection([]),
+    kotTran: collection(items),
+    kotBillMast: collection(bills),
+    kotPrevBillMast: collection(archivedBills),
+    kotTempTran: { deleteMany: async ({ where }: Row) => {
+      for (let i = drafts.length - 1; i >= 0; i--) {
+        if (matches(drafts[i]!, where)) drafts.splice(i, 1);
+      }
+    } },
     products: collection([]),
     productVariants: collection([]),
     clientUsers: collection([
@@ -76,6 +88,9 @@ function restaurant() {
   };
   return {
     store: new PrismaKotStore(database as never), bookings, sessions, kots,
+    items, drafts, bills, archivedBills,
+    cancel: (kotId: number, kotTranId: number) =>
+      new PrismaKotAdvancedStore(database as never).execute("cancelKotItem", account, { kotId, kotTranId }),
     customize: (next: Partial<typeof defaultDiningPolicy>) => { policy = { ...policy, ...next }; },
     lockCount: () => locks,
   };
@@ -103,6 +118,86 @@ test("competing bookings are serialized, request retries are safe, and disabling
   assert.equal(bookings[0]!.duration_minutes, 90);
   assert.equal(bookings[0]!.table_id, 2n);
   assert.equal(lockCount(), 5);
+});
+
+function occupiedRestaurant() {
+  const venue = restaurant();
+  const scope = { client_id: 7n, table_session_id: 1n };
+  venue.sessions.push({ id: 1n, client_id: 7n, table_id: 1n, session_status: 1, checkout_time: null,
+    bill_no: null, bill_date: null, customer_id: 9n, checkin_time: new Date(), dining_policy: defaultDiningPolicy });
+  venue.kots.push({ ...scope, id: 1n, kot_status: 1 });
+  venue.items.push({ id: 1n, client_id: 7n, kot_id: 1n, item_status: 1 });
+  venue.drafts.push({ ...scope, user_id: 3n }, { ...scope, user_id: 4n }, { ...scope, table_session_id: 2n });
+  const table = async () => (await venue.store.layout(7n, {}, 10)).rows.find(row => row.tableId === 1);
+  return { ...venue, scope, table };
+}
+
+test("live layout recovers a previously cancelled single-item session and leaves the next empty session open", async () => {
+  const { table, store, sessions, items, kots, drafts } = occupiedRestaurant();
+  items[0]!.item_status = 5;
+  kots[0]!.kot_status = 5;
+  assert.equal((await table())?.statusName, "Available");
+  assert.equal(sessions[0]!.session_status, 3);
+  assert.deepEqual(drafts.map(row => row.table_session_id), [2n]);
+  assert.equal(typeof await store.startSession(account, { tableId: 1n, persons: 2, items: [], remarks: null }), "object");
+  assert.equal((await table())?.statusName, "Occupied");
+  assert.equal((await store.table(7n, 1n))?.session?.id, 2);
+});
+
+test("table details recheck individual lines before recovering a cancelled ticket", async () => {
+  const { store, items, kots } = occupiedRestaurant();
+  kots[0]!.kot_status = 5;
+  items[0]!.item_status = 4;
+  assert.equal((await store.table(7n, 1n))?.session?.id, 1);
+  items[0]!.item_status = 5;
+  assert.equal((await store.table(7n, 1n))?.session, null);
+});
+
+test("only the last cancellation across all KOTs releases the table and clears its drafts", async () => {
+  const { store, sessions, items, drafts, kots, scope, cancel, table } = occupiedRestaurant();
+  items.push({ id: 2n, client_id: 7n, kot_id: 1n, item_status: 2 },
+    { id: 3n, client_id: 7n, kot_id: 2n, item_status: 3 });
+  kots.push({ ...scope, id: 2n, kot_status: 3 });
+  assert.deepEqual(await cancel(1, 1), { status: 5 });
+  assert.equal((await table())?.statusName, "Occupied");
+  assert.deepEqual(await cancel(1, 2), { status: 5 });
+  assert.equal((await table())?.statusName, "Occupied");
+  assert.equal(drafts.length, 3);
+  assert.deepEqual(await cancel(2, 3), { status: 5, closedSession: { sessionId: 1, tableId: 1 } });
+  assert.equal((await table())?.statusName, "Available");
+  assert.ok(sessions[0]!.checkout_time instanceof Date);
+  assert.equal(sessions[0]!.bill_no, null);
+  assert.deepEqual(drafts.map(row => row.table_session_id), [2n]);
+  assert.deepEqual(kots.map(row => row.kot_status), [5, 5]);
+  assert.equal(typeof await store.startSession(account, { tableId: 1n, persons: 2, items: [], remarks: null }), "object");
+  assert.deepEqual(await cancel(2, 3), { status: 5 });
+  assert.equal((await table())?.statusName, "Occupied");
+  const fresh = await store.sessionData(7n, sessions[1]!.id);
+  assert.equal(fresh?.customerId, null);
+  assert.deepEqual(fresh?.kots, []);
+});
+
+test("fully cancelling a single KOT respects an active reservation hold", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: instant("12:00") });
+  const { store, table, cancel } = occupiedRestaurant();
+  assert.equal(await store.createReservation(account, booking("14:00")), "created");
+  t.mock.timers.setTime(+instant("14:00"));
+  await cancel(1, 1);
+  assert.equal((await table())?.statusName, "Reserved");
+  assert.equal((await table())?.walkInAllowed, false);
+});
+
+test("served lines and current or archived billing records prevent cancellation release", async () => {
+  for (const reason of ["served", "bill", "archived", "direct"]) {
+    const { items, kots, drafts, bills, archivedBills, scope, cancel, table } = occupiedRestaurant();
+    if (reason === "served") items.push({ id: 2n, client_id: 7n, kot_id: 1n, item_status: 4 });
+    if (reason === "bill") bills.push(scope);
+    if (reason === "archived") archivedBills.push(scope);
+    if (reason === "direct") kots[0]!.table_session_id = null;
+    assert.deepEqual(await cancel(1, 1), { status: 5 });
+    assert.equal((await table())?.statusName, "Occupied", reason);
+    assert.equal(drafts.length, 3);
+  }
 });
 
 test("paid checkout makes an unreserved table available for the next session", async () => {

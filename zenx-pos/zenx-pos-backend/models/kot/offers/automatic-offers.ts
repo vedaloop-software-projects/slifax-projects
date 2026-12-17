@@ -4,7 +4,9 @@ import { cents } from "../complimentary.ts";
 import { priceKotHappyHours, type HappyHourLine } from "./happy-hours.ts";
 import { kotGroupDiscountRates } from "./group-discounts.ts";
 import {
-  kotPurchaseTiers,
+  groupKey,
+  groupOfferLines,
+  purchaseTiersForCart,
   productVariantKey as pair,
   type PurchaseTier,
 } from "./purchase-tiers.ts";
@@ -35,8 +37,6 @@ export type OfferLine = HappyHourLine & {
   };
 };
 
-const groupKey = (session: bigint | null, product: bigint, variant: bigint) =>
-  `${session ?? ""}:${product}:${variant}`;
 const tierRow = <T extends OfferLine>(
   row: T,
   tier: PurchaseTier,
@@ -65,25 +65,13 @@ export async function priceKotAutomaticOffers(
   rows: OfferLine[],
   settings: PricingSettings,
   now = new Date(),
+  saleTiers?: Map<bigint, PurchaseTier>,
 ): Promise<OfferLine[]> {
-  const groups = new Map<string, OfferLine[]>();
-  const pairs = new Map<string, { product_id: bigint; variant_id: bigint }>();
-  for (const row of rows) {
-    if (row.coupon_id || Number(row.qty) <= 0) continue;
-    const product = pair(row);
-    const key = groupKey(row.table_session_id, row.product_id, row.variant_id);
-    const group = groups.get(key);
-    if (group) group.push(row);
-    else groups.set(key, [row]);
-    pairs.set(product, {
-      product_id: row.product_id,
-      variant_id: row.variant_id,
-    });
-  }
+  const { groups, pairs } = groupOfferLines(rows);
   if (!groups.size) return rows;
 
   const date = businessCalendarDay(now);
-  const [offers, groupRates, tiers] = await Promise.all([
+  const [offers, groupRates, tierByLine] = await Promise.all([
     db.itemWiseDiscounts.findMany({
       where: {
         client_id: clientId,
@@ -114,23 +102,8 @@ export async function priceKotAutomaticOffers(
       },
     }),
     kotGroupDiscountRates(db, clientId, [...pairs.values()], date),
-    kotPurchaseTiers(db, clientId, [...pairs.values()], date),
+    saleTiers ?? purchaseTiersForCart(db, clientId, { groups, pairs }, date),
   ]);
-  const tierByLine = new Map<bigint, PurchaseTier>();
-  for (const group of groups.values()) {
-    const quantity = group.reduce((sum, row) => sum + Number(row.qty), 0);
-    const tier = tiers
-      .get(pair(group[0]!))
-      ?.find((candidate) => candidate.minimumQty <= quantity + 1e-9);
-    if (!tier) continue;
-    for (const row of group) {
-      if (
-        !row.vipPriceApplied &&
-        cents(Number(row.qty) * tier.unitPrice) < cents(Number(row.amount))
-      )
-        tierByLine.set(row.id, tier);
-    }
-  }
   const exclusiveTax = settings?.exclusive_gst_billing === 1;
   const stackOnTier = settings?.discount_on_discounted_items === 1;
   const pricedBeforeOffers = new Map<bigint, OfferLine>();
