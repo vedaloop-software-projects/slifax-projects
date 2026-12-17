@@ -8,10 +8,12 @@ class Auth implements AuthStore{permissions:PermissionRow[]=[{featureId:1n,featu
 const noProductOffers = { findMany: async () => [] };
 const noGroupDiscounts = { findMany: async () => [] };
 const noPurchaseSchemes = { findMany: async () => [] };
+const noActivity = { aggregate: async()=>({_min:{bill_date:null,kot_date:null,checkin_time:null}}) };
 const openDay=<T extends object>(db:T)=>({
   productControls:{findMany:async()=>[]},
   dayCloseDetails:{findFirst:async()=>null},itemWiseDiscounts:noProductOffers,groupWiseDiscounts:noGroupDiscounts,
   purchaseWiseDiscounts:noPurchaseSchemes,...db,
+  ...Object.fromEntries(['kotMast','kotBillMast','tableSessions'].map(name=>[name,{...noActivity,...(db as Record<string,object>)[name]}])),
 });
 class Store implements KotAdvancedStore{calls:AdvancedKotOperation[]=[];async execute(operation:AdvancedKotOperation){this.calls.push(operation);return{operation}}}
 
@@ -1054,7 +1056,7 @@ test('POS checkout previews and saves the coupon with the bill, line discount an
   assert.equal(masters[1]?.discount, 38);
 });
 test('orders and bills stop once the business day is closed', async () => {
-  const closed = { dayCloseDetails: { findFirst: async () => ({ id: 1n }) } };
+  const closed = { dayCloseDetails: { findFirst: async () => ({ id: 1n, day_close_date:new Date() }) } };
   const service = new KotAdvancedService(new PrismaKotAdvancedStore(closed as unknown as PrismaClient), new Auth());
   const payment = [{ paymentModeId: 1, amount: 100 }];
   await assert.rejects(service.execute('saveTableBill', account, { tableSessionId: 1, totalAmount: 100, payment }), (e: ApiError) => e.status === 409 && /Day is already closed/.test(e.message));
@@ -1202,14 +1204,14 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
       findFirst:async({where}:{where:{day_close_date:{gte?:Date,lt?:Date}}})=>where.day_close_date.gte&&where.day_close_date.lt?closed:null,
       create:async({data}:{data:unknown})=>{closed=data}
     },
-    kotBillMast:{findMany:async({where}:{where:{client_id:bigint}})=>{
+    kotBillMast:{...noActivity,findMany:async({where}:{where:{client_id:bigint}})=>{
       assert.equal(where.client_id,7n)
       return [bill,{...bill,bill_no:'2',bill_mode:5}]
     }},
     kotBillPayments:{findMany:async()=>['1','2'].map(bill_no=>({bill_no,bill_date,amount:102.35,payment_mode_id:1n}))},
     paymentModes:{findMany:async()=>[{id:1n,payment_mode:'Cash'}]},
-    kotMast:{findMany:async()=>[pending]},kotTran:{count:async()=>0},clientUsers:empty,tables:empty,
-    tableSessions:empty,tableReservations:empty,expenseHeads:empty,
+    kotMast:{...noActivity,findMany:async()=>[pending]},kotTran:{count:async()=>0},clientUsers:empty,tables:empty,
+    tableSessions:{...noActivity,...empty},tableReservations:empty,expenseHeads:empty,
     expenses:{findMany:async()=>[{expense_type:1,expense_head_id:1n,amount:20},{expense_type:2,expense_head_id:2n,amount:10.15}]}
   }
   const service=new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient),new Auth())
@@ -1239,4 +1241,51 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
   bill.grand_total=500
   assert.equal((await report()).sales,102.35)
   await assert.rejects(close(),/already closed/)
+})
+
+test('restaurant gate checks oldest activity in store time, skips idle dates and ignores prior closes', async () => {
+  const { restaurantDayStatus, requireOpenDay } = await import('../../../models/kot/dining/day-status.ts')
+  const { withBusinessZone } = await import('../../../models/system/business-time.ts')
+  const now=new Date('2026-12-16T18:31:00Z')
+  let last: Date | null=null
+  const dates={bill_date:new Date('2026-12-15T19:00:00Z'),kot_date:new Date('2026-12-14T00:00:00Z'),checkin_time:new Date('2026-12-15T12:00:00Z')}
+  const source=(key:keyof typeof dates)=>({aggregate:async({where}:{where:Record<string,any>})=>{
+    assert.equal(where.client_id,7n)
+    const range=where[key]
+    const date=dates[key]
+    return {_min:{[key]:date<range.lt && (!range.gte || date>=range.gte)?date:null}}
+  }})
+  const db={dayCloseDetails:{findFirst:async()=>last?{day_close_date:last}:null},
+    kotBillMast:source('bill_date'),kotMast:source('kot_date'),tableSessions:source('checkin_time')} as unknown as PrismaClient
+  const check=()=>restaurantDayStatus(db,7n,now)
+  const first=await check()
+  assert.deepEqual(first,{today:'17-12-2026',pendingDate:'14-12-2026',todayClosed:false})
+  assert.throws(()=>requireOpenDay(first), /Close 14-12-2026/)
+  assert.throws(()=>requireOpenDay(first,now), /Close 14-12-2026/)
+  requireOpenDay(first,dates.kot_date)
+  last=dates.kot_date
+  assert.equal((await check()).pendingDate,'15-12-2026')
+  last=dates.checkin_time
+  assert.equal((await check()).pendingDate,'16-12-2026')
+  last=dates.bill_date
+  assert.equal((await check()).pendingDate,null)
+  last=now
+  assert.equal((await check()).todayClosed,true)
+  last=null
+  assert.equal((await withBusinessZone('America/New_York',check)).today,'16-12-2026')
+  assert.equal((await restaurantDayStatus(db,7n,new Date('2026-12-01'))).pendingDate,null)
+})
+
+test('pending days block new restaurant bills and KOTs, but allow only the pending table for settlement', async()=>{
+  const prior=new Date('2025-01-10T09:00:00Z')
+  const db={
+    dayCloseDetails:{findFirst:async()=>null},kotBillMast:noActivity,kotMast:noActivity,
+    tableSessions:{aggregate:async()=>({_min:{checkin_time:prior}}),findFirst:async()=>({checkin_time:prior})},
+  }
+  const service=new KotAdvancedService(new PrismaKotAdvancedStore(db as unknown as PrismaClient),new Auth())
+  const gate=await service.execute('getKotDayCloseReport',account,{date:'12-01-2025',statusOnly:true,settlementSessionId:1}) as Record<string,unknown>
+  assert.equal(gate.pendingDate,'10-01-2025')
+  assert.equal(gate.canSettle,true)
+  for(const op of ['addMoreItems','addDirectBillItem','saveTakeawayBill','KotResumeSuspendedBill'] as const)
+    await assert.rejects(service.execute(op,account,valid[op]),/Close 10-01-2025/)
 })

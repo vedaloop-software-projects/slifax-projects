@@ -1,3 +1,4 @@
+import { restaurantDayStatus, requireOpenDay } from './dining/day-status.ts';
 import { menuCombos, resolveCombo, comboData } from './combos.ts'
 import { sessionPrinting, orderPrint, ticketRows } from './receipts/printing.ts';
 import { addMinutes, bookingPolicy, readDiningPolicy, reservationWindow, windowsOverlap, type DiningPolicy } from "./dining/policy.ts";
@@ -960,7 +961,7 @@ export class PrismaKotStore implements KotStore {
           if (!i.reservationId && previous.table_id !== tableId) return "conflict";
           return this.sessionStartResult(previous, reservation);
         }
-        if (await tx.dayCloseDetails.findFirst({ where: { client_id: clientId, day_close_date: businessDayRange(new Date()) }, select: { id: true } })) return "day_closed";
+        requireOpenDay(await restaurantDayStatus(tx, clientId));
         if (reservation && reservation.reservation_status !== 1) return "conflict";
         const t = await tx.tables.findFirst({
           where: { id: tableId, client_id: clientId, status: 1, trash: 0 },

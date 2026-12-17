@@ -184,7 +184,7 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
       .regex(/^K\d+$/)
       .max(255),
   }),
-  getKotDayCloseReport: object({ date, summary: z.boolean().optional(), latestBillOnly: z.boolean().optional() }),
+  getKotDayCloseReport: object({ date, statusOnly: z.boolean().optional(), settlementSessionId: id.optional(), summary: z.boolean().optional(), latestBillOnly: z.boolean().optional() }),
   kotDayClose: strictObject({date:date.optional()}),
   kotOveringBill: object({
     billDate: date,
