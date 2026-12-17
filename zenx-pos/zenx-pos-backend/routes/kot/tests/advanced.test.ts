@@ -1190,7 +1190,7 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
   const empty={findMany:async()=>[]}
   const bill={bill_date,bill_no:'1',bill_type:2,bill_mode:1,grand_total:102.35,waiter_id:null,subtotal:100,tax:2.35}
   let compSuffix=', item qty 2'
-  const pending={kot_status:2,waiter_id:null}
+  const pending={kot_status:2,waiter_id:null,kot_no:'K12',table_id:17n}
   let closed:unknown=null, snapshot:unknown=null
   const db={
     $transaction:async(fn:(tx:unknown)=>unknown)=>fn(db),$queryRaw:async()=>[],
@@ -1217,6 +1217,9 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
   const close=()=>service.execute('kotDayClose',account,{date})
   await assert.rejects(service.execute('kotDayClose',{...account,businessType:'Retail',client:{...account.client,businessTypeId:1}},{date}),/Restaurant/)
   await assert.rejects(service.execute('kotDayClose',account,{date:'31-02-2025'}),/Invalid/)
+  assert.deepEqual((await report()).pendingItems,{
+    pending:[{label:'KOT #K12',table:'Table #17'}],unbilled:[],arrivals:[],incomplete:[]
+  })
   await assert.rejects(close(),/still open/)
   assert.equal(closed,null)
   pending.kot_status=4
