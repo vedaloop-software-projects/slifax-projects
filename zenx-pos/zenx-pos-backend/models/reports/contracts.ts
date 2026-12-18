@@ -2,6 +2,8 @@ import type { StockMovementSource } from './stock-movement.ts'
 export type ReportOption = { label: string; value: number }
 
 export type SalesReportFilters = {
+  customerId?: bigint
+  billNo?: string
   from: Date
   to: Date
   page: number
@@ -19,6 +21,7 @@ export type SalesReportFilters = {
 }
 
 export type PaymentCollectionFilters = {
+  restaurant?: boolean
   from: Date
   to: Date
   page: number
@@ -53,6 +56,7 @@ export type SalesSourceRow = {
 }
 
 export type PaymentSourceRow = {
+  billNo?: string
   id: bigint
   billNumber: number
   billDate: Date
@@ -145,13 +149,13 @@ export type BillSummarySource = {
   truncated: boolean
 }
 
-export type StockReportFilters = SalesReportFilters & { asOnDate?: Date }
+export type StockReportFilters = SalesReportFilters & { asOnDate?: Date; restaurant?: boolean }
 export type StockSourceRow = {
   id: bigint; stockDate: Date; productId: bigint; variantId: bigint | null; productCode: string; productName: string
   category: string; subCategory: string; brand: string; variantCode: string; gstPercentage: number
   availableQty?: number; packSize?: string; sales: number; purchaseReturn: number; gstAmount: number; salesValue: number; discount: number
   eanCode?: string; hsnCode?: string; mrp?: number; costPrice?: number; salePrice?: number
-  uom?: string; lastInwardDate?: Date | null
+  uom?: string; minStock?: number; lastInwardDate?: Date | null
 }
 
 export type KotReportFilters = { from: Date; to: Date; page: number; perPage: number; reportType: 'summary' | 'detailed'; userId?: bigint }
@@ -188,10 +192,11 @@ export type DashboardData = {
 }
 
 export interface ReportStore {
-  restaurantRows?(clientId: bigint, kind: import('./restaurant.ts').RestaurantKind, dates: import('./restaurant.ts').RestaurantRange, limit: number): Promise<Record<string, string | number>[]>
+  restaurantRows?(clientId: bigint, kind: import('./restaurant.ts').RestaurantKind, dates: import('./restaurant.ts').RestaurantRange, limit: number, filters?: { status?: number; search?: string }): Promise<Record<string, string | number>[]>
   // Variant name (pack size) by variant id, for detail rows.
   variantNames?(clientId: bigint, variantIds: bigint[]): Promise<Map<string, string>>
   dashboard(clientId: bigint, now: Date, restaurant?: boolean): Promise<DashboardData>
+  restaurantSales?(clientId: bigint, filters: SalesReportFilters, view: import('./restaurant-sales.ts').SalesView, limit: number): Promise<import('./restaurant-sales.ts').SalesResult>
   salesSource(clientId: bigint, filters: SalesReportFilters, limit: number): Promise<{ rows: SalesSourceRow[]; truncated: boolean }>
   reportVariants(clientId: bigint, itemCode: string): Promise<SalesReportOptions['variants']>
   salesOptions(clientId: bigint): Promise<SalesReportOptions>
@@ -199,9 +204,12 @@ export interface ReportStore {
   paymentOptions(clientId: bigint): Promise<PaymentReportOptions>
   billWiseSource(clientId: bigint, filters: BillWiseReportFilters, limit: number): Promise<{ rows: BillWiseSourceRow[]; truncated: boolean }>
   transferSource(clientId: bigint, direction: 'in' | 'out' | 'adjustment', filters: TransferReportFilters, limit: number): Promise<{ rows: TransferSourceRow[]; truncated: boolean }>
+  restaurantMovement?(clientId: bigint, filters: StockReportFilters, period: import('./restaurant-movement.ts').MovementPeriod, limit: number): Promise<import('./restaurant-movement.ts').MovementReport>
   stockMovementSource(clientId: bigint, filters: StockMovementFilters, limit: number): Promise<StockMovementSource>
   billSummarySource(clientId: bigint, filters: BillSummaryFilters, limit: number): Promise<BillSummarySource>
-  stockSource(clientId: bigint, filters: StockReportFilters, limit: number): Promise<{ rows: StockSourceRow[]; truncated: boolean }>
+  stockSource(clientId: bigint, filters: StockReportFilters, limit: number): Promise<{ rows: StockSourceRow[]; truncated: boolean; missingCombo?: boolean }>
+  restaurantBills?(clientId: bigint, filters: import('./restaurant-bills.ts').RestaurantBillFilters, limit: number): ReturnType<typeof import('./restaurant-bills.ts').restaurantBills>
+  restaurantKot?(clientId: bigint, filters: import('./restaurant-kot.ts').RestaurantKotFilters, limit: number): Promise<import('./restaurant-kot.ts').KotResult>
   kotSource(clientId: bigint, filters: KotReportFilters, limit: number): Promise<{ rows: KotSourceRow[]; truncated: boolean }>
   salesmanSource(clientId: bigint, filters: SalesmanReportFilters, limit: number): Promise<{ rows: SalesmanSourceRow[]; truncated: boolean }>
   salesmanOptions(clientId: bigint): Promise<ReportOption[]>

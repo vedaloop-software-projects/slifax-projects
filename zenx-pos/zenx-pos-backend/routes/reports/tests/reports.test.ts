@@ -152,11 +152,48 @@ test('transfer reports support summary, detailed filters and totals', async () =
   assert.equal(outgoing.totals.qty, 5)
 })
 
+test('restaurant bill summary isolates retail and reconciles archived split payments', async () => {
+  const { restaurantBills } = await import('../../../models/reports/restaurant-bills.ts')
+  const bill = { bill_no: '007', bill_date: new Date('2026-10-21T09:30:00Z'), bill_type: 0, grand_total: 100, rel_table_id: { table_name: 'T4' } }
+  const old = { ...bill, bill_date: new Date('2026-10-21T08:30:00Z'), bill_type: 2, grand_total: 40 }
+  const db = {
+    kotBillMast: { findMany: async ({ where }: { where: Record<string, unknown> }) => {
+      assert.deepEqual(where.bill_type, { in: [0, 1, 2] })
+      assert.deepEqual(where.bill_mode, { not: 5 })
+      assert.equal(where.client_id, 7n)
+      return [bill]
+    } },
+    kotPrevBillMast: { findMany: async () => [old, bill] },
+    kotBillPayments: { findMany: async () => [
+      { ...bill, payment_mode_id: 1n, amount: 70 }, { ...bill, payment_mode_id: 1n, amount: 10, tendered_change: 2 },
+      { ...bill, payment_mode_id: 2n, amount: 40 }, { ...old, payment_mode_id: 2n, amount: 40 },
+    ] },
+    paymentModes: { findMany: async () => [{ id: 1n, payment_mode: 'Cash' }, { id: 2n, payment_mode: 'UPI' }] },
+  }
+  const store = Object.assign(new Store(), {
+    restaurantBills: (id: bigint, filters: Parameters<typeof restaurantBills>[2], limit: number) =>
+      restaurantBills(db as unknown as Parameters<typeof restaurantBills>[0], id, filters, limit),
+  })
+  const service = new ReportService(store, new Auth(), 1)
+  const restaurant = { ...account, client: { ...account.client, businessTypeId: 2 } }
+  const dates = { fromDate: '21-10-2026', toDate: '21-10-2026', page: 1, billNo: '007', orderType: null }
+  await assert.rejects(service.billSummary(account, dates), /Invalid bill summary/)
+  await assert.rejects(service.billSummary(restaurant, { ...dates, orderType: 'delivery' }), /Invalid restaurant/)
+  const result = await service.billSummary(restaurant, dates)
+  assert.equal(result.rows.length, 1)
+  assert.deepEqual(result.totals, { count: 2, amount: 140, billAmount: 140 })
+  const all = await service.billSummary(restaurant, { ...dates, exportAll: true })
+  assert.deepEqual(all.rows.map(r => 'orderType' in r && [r.billNo, r.orderType, r.table]), [['007', 'Dine In', 'T4'], ['007', 'Takeaway', '-']])
+  const cash = await service.billSummary(restaurant, { ...dates, paymentModeId: 1 })
+  assert.equal(cash.totals.count, 1)
+  assert.deepEqual(cash.rows[0]?.payments, [{ mode: 'Cash', amount: 60 }, { mode: 'UPI', amount: 40 }])
+})
+
 test('remaining report services return real response contracts', async () => {
   const service = new ReportService(new Store(), new Auth(), 25)
   const dates = { fromDate: '21-10-2026', toDate: '21-10-2026', page: 1 }
   const bills = await service.billSummary(account, dates)
-  assert.equal(bills.rows[0]?.smCode, 'SM5')
+  assert.equal(bills.rows[0] && 'smCode' in bills.rows[0] && bills.rows[0].smCode, 'SM5')
   assert.equal(bills.totals.amount, 180)
   const stock = await service.stockStatus(account, { ...dates, reportType: 'detailed', groupByTax: false })
   assert.equal(stock.rows[0]?.itemCode, 'P1')
@@ -632,4 +669,355 @@ test('restaurant reports distinguish checked out bookings, offers and partial ca
   const rows = await restaurantRows(db, 7n, 'cancellation', dates, 100)
   assert.deepEqual(rows.map(r => r.type).sort(), ['Bill', 'Item', 'KOT'])
   assert.equal(rows.find(r => r.type === 'Item')?.detail, '2 x Tea')
+})
+
+test('payment collection selects KOT payments by authenticated business type only', async () => {
+  const store = new Store()
+  const service = new ReportService(store, new Auth())
+  const input = { fromDate: '21-10-2026', toDate: '21-10-2026' }
+  await service.paymentCollection(account, input)
+  assert.equal(store.paymentFilters?.restaurant, false)
+  await service.paymentCollection({ ...account, businessType: 'Food & Beverage' }, input)
+  assert.equal(store.paymentFilters?.restaurant, true)
+  await service.paymentCollection({ ...account, client: { ...account.client, businessTypeId: 2 } }, input)
+  assert.equal(store.paymentFilters?.restaurant, true)
+  await assert.rejects(service.paymentCollection(account, { ...input, restaurant: true }), /Invalid payment/)
+})
+
+test('restaurant collections read current and archived KOT bills and bind filters', async () => {
+  const { PrismaReportStore } = await import('../../../models/reports/prisma-store.ts')
+  const date = new Date('2026-10-21T08:00:00Z')
+  const store = new PrismaReportStore({
+    $queryRaw: async (parts: TemplateStringsArray, ...params: unknown[]) => {
+      const sql = parts.join('?')
+      assert.match(sql, /FROM kot_bill_payments/)
+      assert.match(sql, /FROM kot_bill_mast/)
+      assert.match(sql, /FROM kot_prev_bill_mast/)
+      assert.equal(sql.split('b.bill_mode <> 5').length, 3)
+      assert.equal(params[0], 7n)
+      assert.deepEqual((params[3] as { values: unknown[] }).values, [3n])
+      assert.deepEqual((params[4] as { values: unknown[] }).values, [9n])
+      return [{ id: 5n, bill_no: '12', bill_date: date, user_id: 3n, payment_mode_id: 9n,
+        payment_mode: 'UPI', amount: '155.75', tendered_change: 0 }]
+    },
+  } as unknown as ConstructorParameters<typeof PrismaReportStore>[0])
+  const result = await store.paymentSource(7n, { from: date, to: date, restaurant: true,
+    page: 1, perPage: 25, crossTab: false, userId: 3n, paymentModeId: 9n }, 100)
+  assert.equal(result.rows[0]?.paymentMode, 'UPI')
+  assert.equal(result.rows[0]?.amount, 155.75)
+})
+
+test('only restaurant sales views can access the KOT sales source', async () => {
+  const input = { fromDate: '21-10-2026', toDate: '21-10-2026', salesView: 'order' }
+  let calls = 0
+  const store = Object.assign(new Store(), {
+    async restaurantSales(client: bigint, _filters: SalesReportFilters, view: string) {
+      calls++
+      assert.equal(client, 7n)
+      assert.equal(view, 'order')
+      return { rows: [{ id: 1, orderType: 'Delivery' }], totals: { netIncl: 120 } }
+    },
+  })
+  const service = new ReportService(store, new Auth())
+  const restaurant = { ...account, businessType: 'Restaurant', client: { ...account.client, businessTypeId: 2 } }
+  await assert.rejects(service.sales(account, input), /Invalid sales/)
+  await assert.rejects(service.sales(restaurant, { ...input, salesView: 'bogus' }), /Invalid sales/)
+  await service.sales(account, { fromDate: input.fromDate, toDate: input.toDate })
+  assert.ok(store.salesFilters)
+  assert.equal(calls, 0)
+  const report = await service.sales(restaurant, input)
+  assert.equal(report.totals.netIncl, 120)
+  assert.equal(calls, 1)
+})
+
+test('restaurant sales reconcile six views across archive overlap, tax modes, filters and cancellations', async () => {
+  const { restaurantSales } = await import('../../../models/reports/restaurant-sales.ts')
+  const bill_date = new Date('2026-10-21T08:00:00Z')
+  const bill = { bill_date, bill_no: '1', bill_type: 0, bill_mode: 1, discount: 10, grand_total: 150, tax: 5, additional_charges: 0, round_off_value: 0 }
+  const item = { bill_date, bill_no: '1', product_id: 1n, variant_id: 11n, qty: 1, price: 110, discount_amount: 10, gst_percentage: 5, gst_amount: 5 }
+  const second = { ...item, product_id: 2n, variant_id: 22n, price: 50, discount_amount: 0, gst_percentage: 0, gst_amount: 0 }
+  const table = (rows: unknown[]) => ({ findMany: async ({ where }: { where: { client_id: bigint } }) => {
+    assert.equal(where.client_id, 7n)
+    return rows
+  } })
+  const db = {
+    kotBillMast: table([bill, { ...bill, bill_no: '3', bill_mode: 5 }]),
+    kotPrevBillMast: table([bill, { ...bill, bill_no: '2', bill_type: 3, grand_total: 105 }]),
+    kotBillTran: table([item, second, { ...second, bill_no: '3' }]),
+    kotPrevBillTran: table([item, second, { ...item, bill_no: '2' }]),
+    products: table([{ id: 1n, category_id: 1n, product_full_name: 'Tea' }, { id: 2n, category_id: 2n, product_full_name: 'Cake' }]),
+    categories: table([{ id: 1n, category_name: 'Drinks' }, { id: 2n, category_name: 'Desserts' }]),
+  } as unknown as Parameters<typeof restaurantSales>[0]
+  const filters: SalesReportFilters = { from: bill_date, to: bill_date, page: 1, perPage: 10, groupByTax: false, reportType: 'summary' }
+  const scope = { productIds: [], variantIds: [] }
+  for (const view of ['summary', 'item', 'category', 'order', 'tax', 'hour'] as const) {
+    const result = await restaurantSales(db, 7n, filters, view, 100, scope)
+    assert.deepEqual(result.totals, { billCount: 2, qtySold: 3, totalSales: 275, discountAmount: 20, taxAmount: 10, netIncl: 255, netExcl: 245, avgBill: 127.5 })
+    assert.equal(result.rows.reduce((sum, row) => sum + Number(row.netIncl), 0), 255)
+    if (view === 'order') assert.deepEqual(result.rows.map(r => r.orderType), ['Dine-in', 'Delivery'])
+    if (view === 'hour') assert.equal(result.rows[0]?.hour, '13:00 - 13:59')
+    if (view === 'category') assert.equal(result.rows[0]?.salePercent, 80.39)
+  }
+  const store = Object.assign(new Store(), {
+    restaurantSales: (id: bigint, f: SalesReportFilters, view: Parameters<typeof restaurantSales>[3], limit: number) =>
+      restaurantSales(db, id, f, view, limit, scope),
+  })
+  const service = new ReportService(store, new Auth(), 1)
+  const restaurant = { ...account, client: { ...account.client, businessTypeId: 2 } }
+  const dates = { fromDate: '21-10-2026', toDate: '21-10-2026', page: 1 }
+  const summary = await service.billWiseSales(restaurant, dates)
+  assert.equal(summary.rows.length, 1)
+  assert.equal(summary.rows[0]?.billNo, '1')
+  assert.equal('netIncl' in summary.totals && summary.totals.netIncl, 150)
+  const details = await service.billWiseSales(restaurant, { ...dates, reportType: 'detailed', exportAll: true })
+  assert.deepEqual(details.rows.map(row => row.itemName), ['Tea', 'Cake'])
+  assert.deepEqual(details.totals, summary.totals)
+  await assert.rejects(service.billWiseSales(account, { ...dates, reportType: 'summary' }), /Invalid billwise/)
+  const filtered = await restaurantSales(db, 7n, { ...filters, gstPercentage: 0 }, 'item', 100, scope)
+  assert.equal(filtered.totals.netIncl, 50)
+  assert.equal(filtered.rows[0]?.itemName, 'Cake')
+  await assert.rejects(restaurantSales(db, 7n, filters, 'summary', 1, scope), /Narrow/)
+})
+
+test('restaurant payment views group before paging and share net totals across pages and exports', async () => {
+  const store = new Store()
+  const service = new ReportService(store, new Auth(), 1)
+  const restaurant = { ...account, businessType: 'Restaurant' }
+  const input = { fromDate: '20-10-2026', toDate: '21-10-2026', paymentView: 'date' }
+  const sale = store.paymentRows[0]!
+  const upi = { ...sale, id: 3n, paymentModeId: 2n, paymentMode: 'UPI', amount: 120 }
+  store.paymentRows.push(upi, { ...upi, id: 4n, billDate: new Date('2026-10-20T09:12:00Z'), amount: 100 })
+  await assert.rejects(service.paymentCollection(account, input), /Invalid payment/)
+  await assert.rejects(service.paymentCollection(restaurant, { ...input, paymentView: 'unknown' }), /Invalid payment/)
+  const daily = await service.paymentCollection(restaurant, input)
+  assert.ok('totals' in daily)
+  assert.equal(daily.pagination.totalRecords, 2)
+  assert.equal(daily.rows.length, 1)
+  assert.equal(daily.rows[0]?.rowTotal, 300)
+  assert.deepEqual(daily.totals, { paymentMode_1: 180, paymentMode_2: 220, rowTotal: 400 })
+  const modes = await service.paymentCollection(restaurant, { ...input, paymentView: 'mode', exportAll: true })
+  assert.ok('totals' in modes)
+  assert.deepEqual(modes.totals, { totalCollection: 400, transactionCount: 3, collectionShare: 100 })
+  assert.equal(modes.rows[0]?.collectionShare, 45)
+  const bills = await service.paymentCollection(restaurant, { ...input, paymentView: 'bill', page: 2 })
+  assert.ok('totals' in bills)
+  assert.deepEqual(bills.rows[0], { id: 2, date: '20-10-2026', time: '14:42', billNo: '10', cashier: 'Cashier', paymentMode_2: 100, rowTotal: 100 })
+  assert.deepEqual(bills.totals, daily.totals)
+})
+
+test('restaurant KOT uses calendar days, waiter filters and full-range status counts before pagination', async () => {
+  const { restaurantKot } = await import('../../../models/reports/restaurant-kot.ts')
+  const day = new Date('2026-10-21T00:00:00Z')
+  const ticket = { kot_date: day, created_at: new Date('2026-10-21T09:30:00Z'), waiter_id: 8n, table_id: 2n, table_session_id: 4n }
+  const tickets = [1,2,3,4,5].map(status => ({ ...ticket, kot_status: status, id: BigInt(status), kot_no: String(status) }))
+  const table = (rows: unknown[]) => ({ findMany: async () => rows })
+  const db = {
+    kotMast: {
+      groupBy: async () => [{ waiter_id: 8n }],
+      findMany: async ({ where }: { where: Record<string, unknown> }) => {
+        assert.equal(where.client_id, 7n)
+        assert.equal(where.waiter_id, 8n)
+        assert.equal(where.table_id, 2n)
+        assert.deepEqual(where.kot_date, { gte: day, lte: new Date('2026-10-21T23:59:59.999Z') })
+        if (where.kot_status) {
+          assert.equal(where.kot_status, 1)
+          assert.deepEqual(where.kot_no, { contains: '1' })
+          return tickets.slice(0, 1)
+        }
+        return tickets
+      },
+    },
+    clientUsers: table([{ id: 8n, name: 'Waiter A' }]), tables: table([{ id: 2n, table_name: 'T2' }]),
+    products: table([{ id: 9n, product_full_name: 'Rice' }]),
+    kotTran: table([{ kot_id: 1n, product_id: 9n, qty: 2, item_status: 1 },
+      { kot_id: 1n, product_id: 9n, qty: 1, item_status: 5 }, { kot_id: 5n, product_id: 9n, qty: 3, item_status: 1 }]),
+  } as unknown as Parameters<typeof restaurantKot>[0]
+  const store = Object.assign(new Store(), {
+    restaurantKot: (client: bigint, filters: Parameters<typeof restaurantKot>[2], limit: number) => restaurantKot(db, client, filters, limit),
+  })
+  const service = new ReportService(store, new Auth(), 1)
+  const restaurant = { ...account, businessType: 'Restaurant' }
+  const input = { fromDate: '21-10-2026', toDate: '21-10-2026', tableId: 2, userId: 8 }
+  await assert.rejects(service.kot(account, input), /Invalid KOT/)
+  await assert.rejects(service.kot(restaurant, { ...input, status: 6 }), /Invalid KOT/)
+  const summary = await service.kot(restaurant, input)
+  assert.ok('totals' in summary)
+  assert.deepEqual(summary.totals, { kotCount: 5, kotPending: 1, kotPreparing: 1, kotReady: 1, kotServed: 1, kotCancelled: 1 })
+  assert.deepEqual(summary.rows, [{ id: 1, date: '21-10-2026', ...summary.totals }])
+  const detailed = { ...input, reportType: 'detailed' }
+  const page = await service.kot(restaurant, detailed)
+  assert.ok('totals' in page)
+  assert.deepEqual(page.totals, { kotQty: 2, cancelledQty: 4 })
+  assert.equal(page.rows.length, 1)
+  assert.equal(page.pagination.totalRecords, 5)
+  const all = await service.kot(restaurant, { ...detailed, exportAll: true })
+  assert.equal(all.rows.length, 5)
+  const filtered = await service.kot(restaurant, { ...detailed, status: 1, kotNo: '1' })
+  assert.deepEqual(filtered.rows[0], { id: 1, date: '21-10-2026', time: '15:00', kotNo: '1', orderType: 'Dine-in',
+    table: 'T2', waiter: 'Waiter A', kotStatus: 'Pending', itemSummary: 'Rice x 2; Rice x 1 (Cancelled)', kotQty: 2, cancelledQty: 1 })
+})
+
+test('restaurant stock keeps units separate, distinct products, full totals, thresholds and detail filters', async () => {
+  const base = (await new Store().stockSource()).rows[0]!
+  const stock = [
+    { ...base, availableQty: 1.234, minStock: 2, costPrice: 50, uom: 'kg', lastInwardDate: new Date('2026-10-19') },
+    { ...base, variantId: 4n, availableQty: 2, minStock: 2, costPrice: 40, uom: 'kg' },
+    { ...base, productId: 9n, variantId: 5n, availableQty: 0, uom: 'pcs' },
+    { ...base, productId: 8n, variantId: 6n, availableQty: -1, costPrice: 10, uom: 'pcs' },
+  ]
+  const store = Object.assign(new Store(), { stockSource: async (client: bigint, filters: { restaurant?: boolean }) => {
+    assert.equal(client, 7n)
+    assert.equal(filters.restaurant, true)
+    return { rows: stock, truncated: false }
+  } })
+  const restaurant = { ...account, businessType: 'Restaurant' }
+  const service = new ReportService(store, new Auth(), 1)
+  const input = { asOnDate: '21-10-2026', reportType: 'summary' }
+  const summary = await service.stockStatus(restaurant, input)
+  assert.equal(summary.pagination.totalRecords, 2)
+  assert.deepEqual(summary.rows[0], { id: 1, category: 'Food', subCategory: 'Rice', uom: 'kg', productCount: 1, availableQty: 3.234, amountCp: 141.7 })
+  assert.deepEqual(summary.totals, { productCount: 3, amountCp: 131.7, availableQty: '3.234 kg, -1 pcs', uom: '' })
+  const detailed = { ...input, reportType: 'detailed', exportAll: true }
+  const all = await service.stockStatus(restaurant, detailed)
+  assert.deepEqual(all.rows.map(r => r.stockStatus), ['Low Stock', 'In Stock', 'Out of Stock', 'Negative Stock'])
+  assert.equal(all.rows[0]?.stockDays, 2)
+  assert.equal(all.rows[1]?.stockDays, null)
+  const low = await service.stockStatus(restaurant, { ...detailed, stockStatus: 'Low Stock', quantityOperator: '<', quantity: 2 })
+  assert.equal(low.totals.availableQty, 1.234)
+  assert.equal(low.totals.amountCp, 61.7)
+  await assert.rejects(service.stockStatus(account, { ...input, stockStatus: 'Low Stock' }), /Invalid stock/)
+})
+
+test('restaurant as-of inventory reverses KOT sales, components and later cancellations without retail lines', async () => {
+  const { PrismaReportStore } = await import('../../../models/reports/prisma-store.ts')
+  const empty = { findMany: async () => [] }
+  const db = {
+    products: { findMany: async () => [{ id: 1n, product_full_name: 'Rice' }] },
+    productVariants: { findMany: async () => [{ id: 5n, product_id: 1n, variant_qty: 10 }] },
+    categories: empty, subCategories: empty, brands: empty, taxes: empty, unitTypes: empty,
+    productPurchaseSettings: { findMany: async () => [{ variant_id: 5n, min_stock: 15 }] },
+    $queryRaw: async (query: { sql: string; values: unknown[] }) => {
+      assert.doesNotMatch(query.sql, /FROM bill_tran /)
+      if (query.sql.includes('inward_date')) return []
+      if (!query.sql.includes('kot_bill_tran')) return [{ variant_id: 5n, qty: 2 }]
+      assert.match(query.sql, /kot_prev_bill_tran/)
+      assert.match(query.sql, /NOT EXISTS/)
+      assert.match(query.sql, /m.updated_at>=/)
+      assert.ok(query.values.includes(7n))
+      return [
+        { product_id: 1n, variant_id: 5n, qty: 3 },
+        { product_id: 1n, variant_id: 5n, qty: 1, bill_mode: 5 },
+        { product_id: 3n, variant_id: 9n, qty: 2, combo_snapshot: JSON.stringify({ parts: [{ productId: 1, variantId: 5, quantity: 0.5 }] }) },
+        { product_id: 7n, variant_id: 8n, qty: 1, missing_combo: 1 },
+      ]
+    },
+  }
+  const store = new PrismaReportStore({ $transaction: async (work: (db: unknown) => unknown) => work(db) } as unknown as ConstructorParameters<typeof PrismaReportStore>[0])
+  const result = await store.stockSource(7n, { restaurant: true, from: new Date('2026-10-21'), to: new Date('2026-10-21T23:59:59.999Z'),
+    asOnDate: new Date('2026-10-21T18:29:59.999Z'), page: 1, perPage: 25, reportType: 'detailed', groupByTax: false }, 100)
+  assert.equal(result.rows[0]?.availableQty, 11)
+  assert.equal(result.rows[0]?.minStock, 15)
+  assert.equal(result.missingCombo, true)
+})
+
+test('restaurant GST, customer sales and profit reconcile to KOT totals with discounts, walk-ins and combo costs', async () => {
+  const { restaurantSales } = await import('../../../models/reports/restaurant-sales.ts')
+  const bill_date = new Date('2026-10-21T08:00:00Z')
+  const bill = { bill_date, bill_no: '001', customer_id: 4n, bill_type: 0, bill_mode: 1, discount: 10, grand_total: 157, tax: 5, additional_charges: 2, round_off_value: 0 }
+  const item = { bill_date, bill_no: '001', product_id: 1n, variant_id: 11n, qty: 1, price: 110, discount_amount: 10, gst_percentage: 5, gst_amount: 5,
+    combo_snapshot: { parts: [{ productId: 3, variantId: 33, quantity: 2 }] } }
+  const second = { ...item, product_id: 2n, variant_id: 22n, price: 50, discount_amount: 0, gst_percentage: 0, gst_amount: 0, combo_snapshot: null }
+  const table = (rows: unknown[]) => ({ findMany: async ({ where }: { where: { client_id: bigint } }) => {
+    assert.equal(where.client_id, 7n)
+    return rows
+  } })
+  const db = {
+    kotBillMast: table([bill, { ...bill, bill_no: '003', bill_mode: 5 }]),
+    kotPrevBillMast: table([bill, { ...bill, customer_id: null, bill_no: '002', bill_type: 3, grand_total: 100, additional_charges: 0 }]),
+    kotBillTran: table([item, second, { ...item, bill_no: '003' }]),
+    kotPrevBillTran: table([item, second, { ...item, combo_snapshot: undefined, bill_no: '002' }]),
+    products: table([{ id: 1n, category_id: 1n, product_code: 'P1', product_full_name: 'Tea' }, { id: 2n, category_id: 2n, product_code: 'P2', product_full_name: 'Cake' }]),
+    categories: table([{ id: 1n, category_name: 'Drinks' }, { id: 2n, category_name: 'Desserts' }]),
+    customers: table([{ id: 4n, customer_name: 'Arun' }]),
+    productVariants: table([{ id: 11n, cost_price: 20 }, { id: 22n, cost_price: 10 }, { id: 33n, cost_price: 15 }]),
+  } as unknown as Parameters<typeof restaurantSales>[0]
+  const store = Object.assign(new Store(), {
+    restaurantSales: (client: bigint, filters: SalesReportFilters, view: Parameters<typeof restaurantSales>[3], limit: number) =>
+      restaurantSales(db, client, filters, view, limit, { productIds: [], variantIds: [] }),
+  })
+  const service = new ReportService(store, new Auth(), 1)
+  const restaurant = { ...account, businessType: 'Restaurant' }
+  const dates = { fromDate: '21-10-2026', toDate: '21-10-2026' }
+  const input = { ...dates, reportType: 'summary' }
+  const sales = await service.sales(restaurant, { ...input, salesView: 'summary' })
+  for (const reportType of ['summary', 'detailed']) {
+    const request = { ...dates, reportType, exportAll: true }
+    const tax = await service.taxBreakup(restaurant, request)
+    const profit = await service.profitMargin(restaurant, request)
+    const customer = await service.customerSales(restaurant, request)
+    for (const result of [tax, profit, customer]) {
+      assert.ok('restaurantReport' in result && result.restaurantReport)
+      assert.equal(result.totals.netIncl, sales.totals.netIncl)
+      assert.equal(result.totals.netExcl, 247)
+      assert.equal(result.totals.taxAmount, 10)
+      assert.equal(result.totals.discountAmount, 20)
+    }
+    assert.equal(tax.rows.length, reportType === 'summary' ? 1 : 2)
+    assert.deepEqual(tax.taxRates, [0, 5])
+    assert.equal(tax.totals.gst5Sales, 195)
+    assert.equal(tax.totals.gst0Sales, 50)
+    assert.equal(tax.totals.otherCharges, 2)
+    assert.equal(tax.totals.totalAmount, 257)
+    assert.equal(profit.totals.costValue, 60)
+    assert.equal(profit.totals.netProfit, 187)
+    assert.equal(profit.totals.profitPercent, 75.71)
+    assert.ok(customer.rows.some(r => r.customerName === 'Walk-in'))
+  }
+  const filtered = await service.customerSales(restaurant, { ...input, customerId: 4 })
+  assert.equal(filtered.rows[0]?.customerName, 'Arun')
+  assert.ok('netIncl' in filtered.totals && filtered.totals.netIncl === 157)
+  const next = await service.customerSales(restaurant, { ...input, page: 2 })
+  assert.equal(next.rows[0]?.customerName, 'Walk-in')
+  const zero = await service.taxBreakup(restaurant, { ...input, gstPercentage: 0 })
+  assert.deepEqual(zero.taxRates, [0])
+  assert.equal(zero.totals.basicValue, 50)
+})
+
+test('restaurant movements use the Stock Status snapshot, including idle variants, purchases and cancelled KOT components', async () => {
+  const { PrismaReportStore } = await import('../../../models/reports/prisma-store.ts')
+  const table = (values: unknown[]) => ({ findMany: async () => values })
+  const empty = table([])
+  const db = {
+    products: table([{ id: 1n, product_full_name: 'Rice', product_code: 'R', unit_type_id: 1n }]),
+    productVariants: table([{ id: 5n, product_id: 1n, variant_qty: 10, variant_code: 'A' }, { id: 6n, product_id: 1n, variant_qty: 3, variant_code: 'B' }]),
+    categories: empty, subCategories: empty, brands: empty, taxes: empty, unitTypes: table([{ id: 1n, unit_type_code: 'kg' }]), productPurchaseSettings: empty,
+    $queryRaw: async (query: { sql: string; values: unknown[] }) => {
+      assert.ok(query.values.includes(7n))
+      assert.doesNotMatch(query.sql, /FROM bill_tran /)
+      if (query.sql.includes('inward_date')) return []
+      if (query.sql.includes('kot_bill_tran')) {
+        if (!query.sql.includes('BETWEEN')) return [{ variant_id: 5n, product_id: 1n, bill_mode: 1, qty: 2 }]
+        const line = { bill_date: new Date('2026-10-20T10:00Z'), updated_at: new Date('2026-10-21T12:00Z'), price: 10,
+          bill_mode: 5, variant_id: 9n, product_id: 3n, qty: 3, combo_snapshot: JSON.stringify({ parts: [{ productId: 1, variantId: 5, quantity: 2 }] }) }
+        return [line, { ...line, bill_mode: 1, qty: 1 }]
+      }
+      if (query.sql.includes('BETWEEN')) return [{ day: new Date('2026-10-20'), kind: 'purchase', variant_id: 5n, qty: 4, free: 2, returned: 1 }]
+      return [{ variant_id: 5n, qty: 1 }]
+    },
+  }
+  const store = new PrismaReportStore({ $transaction: async (work: (db: unknown) => unknown) => work(db),
+    ...db } as unknown as ConstructorParameters<typeof PrismaReportStore>[0])
+  const service = new ReportService(store, new Auth())
+  const restaurant = { ...account, businessType: 'Restaurant' }
+  const input = { fromDate: '20-10-2026', toDate: '21-10-2026' }
+  const status = await service.stockStatus(restaurant, { asOnDate: input.toDate, reportType: 'summary' })
+  for (const reportType of ['summary', 'detailed']) {
+    const report = await service.stockMovement(restaurant, { ...input, reportType })
+    assert.equal(report.totals.closingBalance, status.totals.availableQty)
+    assert.equal(report.totals.closingBalance, 14)
+    assert.equal(report.totals.openingBalance, 11)
+    assert.equal(report.totals.sales, 8)
+    assert.equal(report.totals.refund, 6)
+    assert.equal(report.rows.length, reportType === 'summary' ? 1 : 3)
+  }
 })

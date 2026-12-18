@@ -1,7 +1,9 @@
+import { restaurantStockReport } from '../../models/reports/restaurant-stock.ts'
+import { paymentCollections } from '../../models/reports/payment-collections.ts'
 import { z } from 'zod'
 import type { Account, AuthStore } from '../../models/auth/contracts.ts'
 import type { ReportStore, SalesSourceRow, StockSourceRow } from '../../models/reports/contracts.ts'
-import { ApiError } from '../auth/service.ts'
+import { ApiError, isRestaurantBusinessType } from '../auth/service.ts'
 import { stockMovementRows } from '../../models/reports/stock-movement.ts'
 import { businessDateText, zonedTime } from '../../models/system/business-time.ts'
 
@@ -18,7 +20,9 @@ const salesSchema = z.object({
   brandId: optionalId, variantId: optionalId, itemCode: optionalText, itemName: optionalText,
   gstPercentage: z.preprocess(value => value === '' || value == null ? undefined : value, z.coerce.number().finite().min(0).max(100).optional()),
 }).strict()
+const restaurantSalesSchema = salesSchema.extend({ salesView: z.enum(['summary', 'item', 'category', 'order', 'tax', 'hour']) })
 const paymentSchema = z.object({ fromDate: date, toDate: date, page, exportAll, crossTab: reportBoolean.default(false), paymentModeId: optionalId, userId: optionalId }).strict()
+const collectionSchema = paymentSchema.extend({ paymentView: z.enum(['date', 'mode', 'bill']).optional() })
 const taxSchema = salesSchema.omit({ groupByTax: true }).extend({ reportType: z.enum(['summary', 'detailed']).default('summary'), gstRegister: reportBoolean.optional() })
 const billWiseSchema = z.object({ fromDate: date, toDate: date, page, exportAll, variantId: optionalId, itemCode: optionalText, itemName: optionalText, billNo: z.preprocess(value => typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value, optionalText) }).strict()
 const transferSchema = z.object({
@@ -34,8 +38,14 @@ const stockSchema = salesSchema.extend({
   quantity: z.preprocess(v => v === '' || v == null ? undefined : v, z.coerce.number().finite().optional()),
 }).refine(v => !!(v.asOnDate || v.toDate), { message: 'As on date is required.' })
   .refine(v => !v.quantityOperator || v.quantity !== undefined, { message: 'Enter a quantity to compare.' })
+const restaurantStockSchema = stockSchema.safeExtend({
+  stockStatus: z.enum(['In Stock', 'Low Stock', 'Out of Stock', 'Negative Stock']).nullish(),
+})
 const profitSchema = salesSchema.omit({ groupByTax: true }).extend({ costBasis: z.enum(['transaction', 'master']).default('transaction') })
 const kotSchema = z.object({ fromDate: date, toDate: date, page, exportAll, reportType: z.enum(['summary', 'detailed']).default('summary'), userId: optionalId }).strict()
+const restaurantKotSchema = kotSchema.extend({
+  tableId: optionalId, status: z.number().int().min(1).max(5).nullish(), kotNo: optionalText,
+})
 const salesmanSchema = z.object({ fromDate: date, toDate: date, page, exportAll, reportType: z.enum(['commission', 'sale']).default('commission'), salesmanId: optionalId, itemCode: optionalText, itemName: optionalText, variantId: optionalId }).strict()
 const customerSchema = z.object({ fromDate: date, toDate: date, page, exportAll, reportType: z.enum(['summary', 'detailed']).default('summary'), customerId: optionalId, itemCode: optionalText, itemName: optionalText, variantId: optionalId }).strict()
 const normalized = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -111,14 +121,14 @@ export class ReportService {
   async restaurant(account: Account, kind: import('../../models/reports/restaurant.ts').RestaurantKind, input: unknown) {
     const labels = { reservation: 'Reservation Report', discounts: 'Discounts & Offers Report', cancellation: 'Cancellation Report' }
     await this.authorize(account, [labels[kind]])
-    const parsed = z.object({ fromDate: date, toDate: date, page, exportAll }).safeParse(input)
+    const parsed = z.object({ fromDate: date, toDate: date, page, exportAll, status: z.preprocess(value => value === '' || value == null ? undefined : value, z.coerce.number().int().min(1).max(5).optional()), search: z.string().trim().max(100).optional().nullable() }).safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid report filters.')
     const { fromDate, toDate } = parsed.data
     const calendar = this.range(fromDate, toDate, true)
     if (!this.store.restaurantRows) throw new ApiError(503, 'Restaurant reports are unavailable.')
     const result = await this.store.restaurantRows(account.client.id, kind, {
       ...this.range(fromDate, toDate), calendarFrom: calendar.from, calendarTo: calendar.to,
-    }, this.scanLimit)
+    }, this.scanLimit, kind === 'reservation' ? { status: parsed.data.status, search: parsed.data.search ?? undefined } : undefined)
     const rows = result.map((row, index) => ({ ...row, id: index + 1 }))
     const fields = kind === 'reservation' ? ['guests'] : kind === 'discounts' ? ['discountAmount', 'billAmount'] : ['amount']
     const totals = Object.fromEntries(fields.map(field => [field,
@@ -132,7 +142,9 @@ export class ReportService {
 
   async sales(account: Account, input: unknown) {
     await this.authorize(account, ['salesreport', 'sales'])
-    const parsed = salesSchema.safeParse(input)
+    const restaurant = account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType)
+    const parsed = restaurant && input && typeof input === 'object' && 'salesView' in input
+      ? restaurantSalesSchema.safeParse(input) : salesSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid sales report filters.')
     const range = this.range(parsed.data.fromDate, parsed.data.toDate)
     const filters = { ...range, page: parsed.data.page, perPage: this.perPage, reportType: parsed.data.reportType, groupByTax: parsed.data.groupByTax,
@@ -140,6 +152,14 @@ export class ReportService {
       ...(parsed.data.brandId ? { brandId: BigInt(parsed.data.brandId) } : {}), ...(parsed.data.variantId ? { variantId: BigInt(parsed.data.variantId) } : {}),
       ...(parsed.data.itemCode ? { itemCode: parsed.data.itemCode } : {}), ...(parsed.data.itemName ? { itemName: parsed.data.itemName } : {}),
       ...(parsed.data.gstPercentage === undefined ? {} : { gstPercentage: parsed.data.gstPercentage }),
+    }
+    if (restaurant && 'salesView' in parsed.data) {
+      if (!this.store.restaurantSales) throw new ApiError(503, 'Restaurant sales are unavailable.')
+      const [result, options] = await Promise.all([
+        this.store.restaurantSales(account.client.id, filters, parsed.data.salesView as import('../../models/reports/restaurant-sales.ts').SalesView, this.scanLimit),
+        this.store.salesOptions(account.client.id),
+      ])
+      return { ...result, rows: await this.withVariantNames(account, this.pageRows(result.rows, parsed.data)), pagination: this.pagination(result.rows.length, parsed.data.page), options }
     }
     const [{ rows, truncated }, options] = await Promise.all([this.store.salesSource(account.client.id, filters, this.scanLimit), this.store.salesOptions(account.client.id)])
     if (truncated) throw new ApiError(422, `Sales report exceeds the ${this.scanLimit} row limit. Narrow the filters.`)
@@ -180,12 +200,18 @@ export class ReportService {
 
   async paymentCollection(account: Account, input: unknown) {
     await this.authorize(account, ['paymentcollection', 'paymentwise', 'paymentwisecollection'])
-    const parsed = paymentSchema.safeParse(input)
+    const restaurant = account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType)
+    const parsed: ReturnType<typeof collectionSchema.safeParse> = restaurant
+      ? collectionSchema.safeParse(input) : paymentSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid payment collection filters.')
     const range = this.range(parsed.data.fromDate, parsed.data.toDate)
-    const filters = { ...range, page: parsed.data.page, perPage: this.perPage, crossTab: parsed.data.crossTab, ...(parsed.data.paymentModeId ? { paymentModeId: BigInt(parsed.data.paymentModeId) } : {}), ...(parsed.data.userId ? { userId: BigInt(parsed.data.userId) } : {}) }
+    const filters = { ...range, page: parsed.data.page, perPage: this.perPage, restaurant, crossTab: parsed.data.crossTab, ...(parsed.data.paymentModeId ? { paymentModeId: BigInt(parsed.data.paymentModeId) } : {}), ...(parsed.data.userId ? { userId: BigInt(parsed.data.userId) } : {}) }
     const [{ rows, truncated }, options] = await Promise.all([this.store.paymentSource(account.client.id, filters, this.scanLimit), this.store.paymentOptions(account.client.id)])
     if (truncated) throw new ApiError(422, `Payment report exceeds the ${this.scanLimit} row limit. Narrow the filters.`)
+    if (restaurant && parsed.data.paymentView) {
+      const result = paymentCollections(rows, parsed.data.paymentView, options.users)
+      return { ...result, rows: this.pageRows(result.rows, parsed.data), pagination: this.pagination(result.rows.length, parsed.data.page), options }
+    }
     const grouped = new Map<string, { date: string; paymentMode: string; totalCollection: number }>()
     for (const row of rows) { const dateValue = parsed.data.crossTab ? '' : formatDate(row.billDate), key = `${dateValue}:${row.paymentModeId}`, current = grouped.get(key) ?? { date: dateValue, paymentMode: row.paymentMode, totalCollection: 0 }; current.totalCollection += row.tenderedChange === 2 ? -row.amount : row.amount; grouped.set(key, current) }
     const reportRows = [...grouped.values()].map((row, index) => ({ id: index + 1, ...row, totalCollection: round(row.totalCollection) }))
@@ -193,10 +219,32 @@ export class ReportService {
     return { rows: await this.withVariantNames(account, this.pageRows(reportRows, parsed.data)), totalCollection: round(reportRows.reduce((sum, row) => sum + row.totalCollection, 0)), pagination: this.pagination(total, parsed.data.page), options }
   }
 
+  private async restaurantRegister(account: Account, view: 'margin' | 'gst' | 'customer',
+    request: Omit<z.infer<typeof customerSchema>, 'customerId'> & { customerId?: number } & Partial<z.infer<typeof taxSchema>>) {
+    if (!this.store.restaurantSales) throw new ApiError(503, 'Restaurant sales are unavailable.')
+    const filters = {
+      ...this.range(request.fromDate, request.toDate), page: request.page, perPage: this.perPage,
+      reportType: request.reportType, groupByTax: false, itemCode: request.itemCode, itemName: request.itemName,
+      variantId: request.variantId ? BigInt(request.variantId) : undefined,
+      customerId: request.customerId ? BigInt(request.customerId) : undefined,
+      categoryId: request.categoryId ? BigInt(request.categoryId) : undefined,
+      subCategoryId: request.subCategoryId ? BigInt(request.subCategoryId) : undefined,
+      brandId: request.brandId ? BigInt(request.brandId) : undefined, gstPercentage: request.gstPercentage,
+    }
+    const [result, options] = await Promise.all([
+      this.store.restaurantSales(account.client.id, filters, view, this.scanLimit),
+      view === 'customer' ? this.store.customerOptions(account.client.id).then(customers => ({ customers })) : this.store.salesOptions(account.client.id),
+    ])
+    return { ...result, restaurantReport: true, rows: this.pageRows(result.rows, request), options, taxRates: result.taxRates ?? [],
+      pagination: this.pagination(result.rows.length, request.page) }
+  }
+
   async taxBreakup(account: Account, input: unknown) {
     await this.authorize(account, ['taxbreakup', 'taxreport'])
     const parsed = taxSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid tax breakup report filters.')
+    if (account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType))
+      return this.restaurantRegister(account, 'gst', parsed.data)
     const range = this.range(parsed.data.fromDate, parsed.data.toDate)
     const [source, options] = await Promise.all([
       this.store.salesSource(account.client.id, { ...range, page: 1, perPage: this.perPage, reportType: 'detailed', groupByTax: false,
@@ -232,6 +280,23 @@ export class ReportService {
 
   async billWiseSales(account: Account, input: unknown) {
     await this.authorize(account, ['billwisesales', 'billwise'])
+    if (account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType)) {
+      const parsed = billWiseSchema.extend({ reportType: z.enum(['summary', 'detailed']).default('summary') }).safeParse(input)
+      if (!parsed.success) throw new ApiError(422, 'Invalid billwise sales report filters.')
+      if (!this.store.restaurantSales) throw new ApiError(503, 'Restaurant sales are unavailable.')
+      const f = parsed.data
+      const filters = {
+        ...this.range(f.fromDate, f.toDate), page: f.page, perPage: this.perPage, reportType: f.reportType, groupByTax: false,
+        ...(f.billNo ? { billNo: f.billNo } : {}), ...(f.variantId ? { variantId: BigInt(f.variantId) } : {}),
+        ...(f.itemCode ? { itemCode: f.itemCode } : {}), ...(f.itemName ? { itemName: f.itemName } : {}),
+      }
+      const [result, options] = await Promise.all([
+        this.store.restaurantSales(account.client.id, filters, f.reportType === 'summary' ? 'bill' : 'billItem', this.scanLimit),
+        this.store.salesOptions(account.client.id),
+      ])
+      return { rows: await this.withVariantNames(account, this.pageRows(result.rows, f)), totals: result.totals,
+        pagination: this.pagination(result.rows.length, f.page), options: { variants: options.variants } }
+    }
     const parsed = billWiseSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid billwise sales report filters.')
     const range = this.range(parsed.data.fromDate, parsed.data.toDate)
@@ -269,6 +334,19 @@ export class ReportService {
       ...(parsed.data.variantId ? { variantId: BigInt(parsed.data.variantId) } : {}),
       ...(parsed.data.itemCode ? { itemCode: parsed.data.itemCode } : {}),
       ...(parsed.data.itemName ? { itemName: parsed.data.itemName } : {}),
+    }
+    if (account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType)) {
+      if (!this.store.restaurantMovement) throw new ApiError(503, 'Restaurant movement report unavailable.')
+      if (parseDate(parsed.data.toDate) > new Date()) throw new ApiError(422, 'To date cannot be in the future.')
+      const period = { firstDay: from, lastDay: to, start: filters.from, end: parseDate(parsed.data.toDate, true), reportType: parsed.data.reportType }
+      const [report, options] = await Promise.all([
+        this.store.restaurantMovement(account.client.id, { ...filters, from, to, restaurant: true, asOnDate: period.end,
+          reportType: period.reportType, page: parsed.data.page, perPage: this.perPage, groupByTax: false }, period, this.scanLimit),
+        this.store.salesOptions(account.client.id),
+      ])
+      return { restaurantReport: true, rows: this.pageRows(report.rows, parsed.data), totals: report.totals, options,
+        pagination: this.pagination(report.rows.length, parsed.data.page),
+        ...(report.missingCombo && { valuationNote: 'Archived combos without saved components may make historical balances incomplete.' }) }
     }
     const [source, options] = await Promise.all([this.store.stockMovementSource(account.client.id, filters, this.scanLimit), this.store.salesOptions(account.client.id)])
     if (source.truncated) throw new ApiError(422, `Stock movement report exceeds the ${this.scanLimit} row limit. Narrow the filters or choose a later From date.`)
@@ -327,6 +405,18 @@ export class ReportService {
 
   async billSummary(account: Account, input: unknown) {
     await this.authorize(account, ['billsummaryreport', 'billsummary'])
+    if (account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType)) {
+      const parsed = billSummarySchema.extend({ orderType: z.enum(['dineIn', 'takeaway']).nullish(), billNo: optionalText }).safeParse(input)
+      if (!parsed.success) throw new ApiError(422, 'Invalid restaurant bill filters.')
+      if (!this.store.restaurantBills) throw new ApiError(503, 'Restaurant bills are unavailable.')
+      const f = parsed.data
+      const result = await this.store.restaurantBills(account.client.id, {
+        ...this.range(f.fromDate, f.toDate), page: f.page, perPage: this.perPage,
+        ...(f.orderType ? { orderType: f.orderType } : {}), ...(f.billNo ? { billNo: f.billNo } : {}),
+        ...(f.userId ? { userId: BigInt(f.userId) } : {}), ...(f.paymentModeId ? { paymentModeId: BigInt(f.paymentModeId) } : {}),
+      }, this.scanLimit)
+      return { rows: this.pageRows(result.rows, f), totals: result.totals, pagination: this.pagination(result.rows.length, f.page), options: await this.store.paymentOptions(account.client.id) }
+    }
     const parsed = billSummarySchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid bill summary report filters.')
     const source = await this.store.billSummarySource(account.client.id, { ...this.range(parsed.data.fromDate, parsed.data.toDate), page: parsed.data.page, perPage: this.perPage, ...(parsed.data.paymentModeId ? { paymentModeId: BigInt(parsed.data.paymentModeId) } : {}), ...(parsed.data.userId ? { userId: BigInt(parsed.data.userId) } : {}) }, this.scanLimit)
@@ -339,17 +429,25 @@ export class ReportService {
 
   async stockStatus(account: Account, input: unknown) {
     await this.authorize(account, ['stockstatusreport', 'stockstatus'])
-    const parsed = stockSchema.safeParse(input)
+    const restaurant = account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType)
+    const parsed: ReturnType<typeof restaurantStockSchema.safeParse> = restaurant
+      ? restaurantStockSchema.safeParse(input) : stockSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid stock status filters. Select As on Date and a valid quantity comparison.')
     const request = parsed.data, asOnDate = request.asOnDate ?? request.toDate!
     if (parseDate(asOnDate) > parseDate(formatDate(new Date()))) throw new ApiError(422, 'As on Date cannot be in the future.')
-    const filters = { ...this.range(asOnDate, asOnDate, true), asOnDate: parseDate(asOnDate, true), page: request.page, perPage: this.perPage, reportType: request.reportType, groupByTax: false,
+    const filters = { ...(restaurant && { restaurant }), ...this.range(asOnDate, asOnDate, true), asOnDate: parseDate(asOnDate, true), page: request.page, perPage: this.perPage, reportType: request.reportType, groupByTax: false,
       ...(request.categoryId ? { categoryId: BigInt(request.categoryId) } : {}), ...(request.subCategoryId ? { subCategoryId: BigInt(request.subCategoryId) } : {}),
       ...(request.brandId ? { brandId: BigInt(request.brandId) } : {}), ...(request.variantId ? { variantId: BigInt(request.variantId) } : {}),
       ...(request.itemCode ? { itemCode: request.itemCode } : {}), ...(request.itemName ? { itemName: request.itemName } : {}),
       ...(request.gstPercentage === undefined ? {} : { gstPercentage: request.gstPercentage }) }
     const [source, options] = await Promise.all([this.store.stockSource(account.client.id, filters, this.scanLimit), this.store.salesOptions(account.client.id)])
     if (source.truncated) throw new ApiError(422, `Stock status report exceeds the ${this.scanLimit} row limit. Narrow the filters.`)
+    if (restaurant) {
+      const report = restaurantStockReport(source.rows, filters.to, request)
+      return { rows: this.pageRows(report.rows, request), totals: report.totals, options, asOnDate, availability: 'asOf',
+        pagination: this.pagination(report.rows.length, request.page),
+        ...(source.missingCombo && { valuationNote: 'Some archived combos have no saved ingredient quantities. Historical balances and values may be incomplete.' }) }
+    }
     const rows = source.rows.filter(row => {
       const qty = round(row.availableQty ?? 0), target = request.quantity!
       return !request.quantityOperator || (request.quantityOperator === '=' ? qty === target : request.quantityOperator === '<' ? qty < target : qty > target)
@@ -379,6 +477,18 @@ export class ReportService {
 
   async kot(account: Account, input: unknown) {
     await this.authorize(account, ['kotreport', 'kot'])
+    if (account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType)) {
+      const parsed = restaurantKotSchema.safeParse(input)
+      if (!parsed.success) throw new ApiError(422, 'Invalid KOT report filters.')
+      if (!this.store.restaurantKot) throw new ApiError(503, 'Restaurant KOT report unavailable.')
+      const request = parsed.data
+      const report = await this.store.restaurantKot(account.client.id, {
+        ...this.range(request.fromDate, request.toDate, true), page: request.page, perPage: this.perPage,
+        reportType: request.reportType, userId: request.userId ? BigInt(request.userId) : undefined,
+        tableId: request.tableId ? BigInt(request.tableId) : undefined, status: request.status ?? undefined, kotNo: request.kotNo,
+      }, this.scanLimit)
+      return { ...report, rows: this.pageRows(report.rows, request), pagination: this.pagination(report.rows.length, request.page) }
+    }
     const parsed = kotSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid KOT report filters.')
     const filters = { ...this.range(parsed.data.fromDate, parsed.data.toDate), page: parsed.data.page, perPage: this.perPage, reportType: parsed.data.reportType, ...(parsed.data.userId ? { userId: BigInt(parsed.data.userId) } : {}) }
@@ -436,6 +546,8 @@ export class ReportService {
     await this.authorize(account, ['customersalesreport', 'customersales'])
     const parsed = customerSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid customer sales report filters.')
+    if (account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType))
+      return this.restaurantRegister(account, 'customer', parsed.data)
     const filters = { ...this.range(parsed.data.fromDate, parsed.data.toDate), page: parsed.data.page, perPage: this.perPage, reportType: parsed.data.reportType,
       ...(parsed.data.customerId ? { customerId: BigInt(parsed.data.customerId) } : {}),
       ...(parsed.data.itemCode ? { itemCode: parsed.data.itemCode } : {}), ...(parsed.data.itemName ? { itemName: parsed.data.itemName } : {}),
@@ -463,6 +575,8 @@ export class ReportService {
     await this.authorize(account, ['profitmarginreport'])
     const parsed = profitSchema.safeParse(input)
     if (!parsed.success) throw new ApiError(422, 'Invalid profit margin report filters.')
+    if (account.client.businessTypeId === 2 || isRestaurantBusinessType(account.businessType))
+      return { ...await this.restaurantRegister(account, 'margin', parsed.data), costBasis: 'master', salesBasis: 'excludingGST' }
     const p = parsed.data
     const filters = { ...this.range(p.fromDate, p.toDate), page: p.page, perPage: this.perPage, reportType: p.reportType, groupByTax: false,
       ...(p.categoryId ? { categoryId: BigInt(p.categoryId) } : {}), ...(p.subCategoryId ? { subCategoryId: BigInt(p.subCategoryId) } : {}),
