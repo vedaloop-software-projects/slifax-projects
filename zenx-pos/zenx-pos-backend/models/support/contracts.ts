@@ -37,5 +37,5 @@ export interface SupportIncidentStore {
 
 export interface SupportEmailDelivery {
   readonly configured: boolean
-  send(incident: SupportIncident): Promise<void>
+  send(incident: SupportIncident, tenant?: { businessName?: string | null; businessType?: string | null }): Promise<void>
 }

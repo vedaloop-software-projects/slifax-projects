@@ -15,11 +15,11 @@ export class SmtpSupportEmailDelivery implements SupportEmailDelivery {
     this.configured = Boolean(host && user && pass && this.from && this.recipients.length)
     if (this.configured) this.transport = nodemailer.createTransport({ host, port: Number(environment.SUPPORT_SMTP_PORT ?? 465), secure: environment.SUPPORT_SMTP_SECURE !== 'false', auth: { user, pass } })
   }
-  async send(incident: SupportIncident) {
+  async send(incident: SupportIncident, tenant: { businessName?: string | null; businessType?: string | null } = {}) {
     if (!this.transport) return
     const rows = [
       ['Incident', `#${incident.id}`], ['Priority', incident.priority], ['Source', incident.source], ['Category', incident.category],
-      ['Tenant', incident.clientId?.toString() ?? 'Platform'], ['Endpoint', [incident.method, incident.path].filter(Boolean).join(' ') || 'N/A'],
+      ['Tenant', incident.clientId?.toString() ?? 'Platform'], ['Business', tenant.businessName || 'N/A'], ['Business type', tenant.businessType || 'N/A'], ['Endpoint', [incident.method, incident.path].filter(Boolean).join(' ') || 'N/A'],
       ['HTTP status', incident.statusCode ?? 'N/A'], ['Request ID', incident.requestId ?? 'N/A'], ['Occurred', incident.lastSeenAt.toISOString()],
     ].map(([label, value]) => `<tr><th style="text-align:left;padding:7px;background:#f4f6f8">${escape(label)}</th><td style="padding:7px">${escape(value)}</td></tr>`).join('')
     await this.transport.sendMail({

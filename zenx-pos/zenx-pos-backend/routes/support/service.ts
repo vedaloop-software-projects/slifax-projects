@@ -17,7 +17,7 @@ const recommended = (priority: SupportPriority, category: string) => {
   return priority === 'P1' ? 'Use the request ID to inspect server logs, reproduce the endpoint, verify dependencies, and assign an immediate fix.' : 'Review the request payload, tenant permissions, configuration, and API contract before retrying.'
 }
 
-export type HttpFailure = { clientId?: bigint | null; userId?: bigint | null; requestId?: string; method: string; path: string; statusCode: number; errorMessage?: string }
+export type HttpFailure = { clientId?: bigint | null; userId?: bigint | null; businessName?: string | null; businessType?: string | null; requestId?: string; method: string; path: string; statusCode: number; errorMessage?: string }
 
 export class SupportService {
   private readonly store: SupportIncidentStore
@@ -41,12 +41,12 @@ export class SupportService {
     const now = this.now(), input = { clientId: failure.clientId ?? null, userId: failure.userId ?? null, source: 'system' as const, priority, category, title: `${failure.method} ${failure.path} failed`, description: message, resolutionSteps: recommended(priority, category), requestId: failure.requestId ?? null, method: failure.method, path: failure.path, statusCode: failure.statusCode, signature }
     try {
       const result = await this.store.createOrIncrement(input, new Date(now.getTime() - 15 * 60_000), now)
-      if (result.created) await this.notifyIfP1(result.incident)
+      if (result.created) await this.notifyIfP1(result.incident, { businessName: failure.businessName, businessType: failure.businessType })
     } catch (error) {
       logger.error({ event: 'support_incident_persistence_failed', requestId: failure.requestId, errorType: error instanceof Error ? error.name : typeof error }, 'support incident persistence failed')
       // A database outage can prevent persistence. P1 email still goes out with a
       // temporary incident number so the outage does not suppress its own alert.
-      if (priority === 'P1') await this.notifyIfP1({ ...input, id: 0n, status: 'open', occurrenceCount: 1, firstSeenAt: now, lastSeenAt: now, createdAt: now, updatedAt: now })
+      if (priority === 'P1') await this.notifyIfP1({ ...input, id: 0n, status: 'open', occurrenceCount: 1, firstSeenAt: now, lastSeenAt: now, createdAt: now, updatedAt: now }, { businessName: failure.businessName, businessType: failure.businessType })
     }
   }
   list(priority?: string, status?: string) {
@@ -59,9 +59,9 @@ export class SupportService {
     if (!parsed.success) throw new ApiError(422, 'Invalid support incident update.')
     if (!await this.store.update(id, parsed.data.status, parsed.data.resolutionSteps ?? null, this.now())) throw new ApiError(404, 'Support incident not found.')
   }
-  private async notifyIfP1(incident: SupportIncident) {
+  private async notifyIfP1(incident: SupportIncident, tenant: { businessName?: string | null; businessType?: string | null } = {}) {
     if (incident.priority !== 'P1') return
     if (!this.email.configured) { logger.warn({ event: 'support_email_skipped', incidentId: incident.id.toString() }, 'support email is not configured'); return }
-    try { await this.email.send(incident) } catch (error) { logger.error({ event: 'support_email_failed', incidentId: incident.id.toString(), errorType: error instanceof Error ? error.name : typeof error }, 'support email delivery failed') }
+    try { await this.email.send(incident, tenant) } catch (error) { logger.error({ event: 'support_email_failed', incidentId: incident.id.toString(), errorType: error instanceof Error ? error.name : typeof error }, 'support email delivery failed') }
   }
 }

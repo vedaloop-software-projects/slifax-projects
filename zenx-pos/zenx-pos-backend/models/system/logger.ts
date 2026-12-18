@@ -72,8 +72,8 @@ export const createRequestLogger = (reporter?: HttpFailureReporter): RequestHand
     else if (response.statusCode >= 400) logger.warn(context, 'request completed')
     else logger.info(context, 'request completed')
     if (response.statusCode >= 400 && reporter && request.path !== '/support/incidents') {
-      const account = response.locals.account as { client?: { id?: bigint }; user?: { id?: bigint } } | undefined
-      void reporter.reportHttpFailure({ clientId: account?.client?.id ?? null, userId: account?.user?.id ?? null, requestId: response.locals.requestId, method: request.method, path: request.path, statusCode: response.statusCode, errorMessage: response.locals.errorMessage }).catch(error => logger.error({ event: 'support_incident_capture_failed', errorType: error instanceof Error ? error.name : typeof error }, 'support incident capture failed'))
+      const account = response.locals.account as { client?: { id?: bigint; businessName?: string; businessTypeId?: number }; businessType?: string | null; user?: { id?: bigint } } | undefined
+      void reporter.reportHttpFailure({ clientId: account?.client?.id ?? null, userId: account?.user?.id ?? null, businessName: account?.client?.businessName ?? null, businessType: account?.businessType ?? null, requestId: response.locals.requestId, method: request.method, path: request.path, statusCode: response.statusCode, errorMessage: response.locals.errorMessage }).catch(error => logger.error({ event: 'support_incident_capture_failed', errorType: error instanceof Error ? error.name : typeof error }, 'support incident capture failed'))
     }
   }
   response.once('finish', () => write(false))
