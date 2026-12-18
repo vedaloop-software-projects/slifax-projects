@@ -1,3 +1,9 @@
+import { restaurantMovements, type MovementPeriod } from './restaurant-movement.ts'
+import { ApiError as ReportError } from '../../routes/auth/service.ts'
+import { restaurantStockChanges } from './restaurant-stock.ts'
+import { restaurantBills, type RestaurantBillFilters } from './restaurant-bills.ts'
+import { restaurantKot, type RestaurantKotFilters } from './restaurant-kot.ts'
+import { restaurantSales, type SalesView } from './restaurant-sales.ts'
 import { restaurantRows, type RestaurantKind, type RestaurantRange } from './restaurant.ts'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { businessDateText, zonedParts, zonedTime, zoneOffsetText } from '../system/business-time.ts'
@@ -15,8 +21,8 @@ export class PrismaReportStore implements ReportStore {
   private readonly prisma: PrismaClient
   constructor(prisma: PrismaClient) { this.prisma = prisma }
 
-  async restaurantRows(clientId: bigint, kind: RestaurantKind, dates: RestaurantRange, limit: number) {
-    return this.prisma.$transaction(db => restaurantRows(db, clientId, kind, dates, limit))
+  async restaurantRows(clientId: bigint, kind: RestaurantKind, dates: RestaurantRange, limit: number, filters?: { status?: number; search?: string }) {
+    return this.prisma.$transaction(db => restaurantRows(db, clientId, kind, dates, limit, filters))
   }
 
   async dashboard(clientId: bigint, now: Date, restaurant = false): Promise<DashboardData> {
@@ -232,6 +238,13 @@ export class PrismaReportStore implements ReportStore {
     }
   }
 
+  async restaurantSales(clientId: bigint, filters: SalesReportFilters, view: SalesView, limit: number) {
+    return this.prisma.$transaction(async db => {
+      const scope = await new PrismaReportStore(db as unknown as PrismaClient).codeScope(clientId, filters.itemCode)
+      return restaurantSales(db, clientId, filters, view, limit, scope)
+    }, { isolationLevel: 'RepeatableRead', timeout: 30000 })
+  }
+
   async salesSource(clientId: bigint, filters: SalesReportFilters, limit: number) {
     return this.prisma.$transaction(transaction => new PrismaReportStore(transaction as unknown as PrismaClient).salesSourceSnapshot(clientId, filters, limit), { isolationLevel: 'RepeatableRead', timeout: 30000 })
   }
@@ -343,7 +356,41 @@ export class PrismaReportStore implements ReportStore {
     }
   }
 
+  private async restaurantPayments(clientId: bigint, filters: PaymentCollectionFilters, limit: number) {
+    // Payments stay in kot_bill_payments when the bill moves to the archive.
+    // Match the full bill timestamp since bill numbers repeat across days.
+    const payments = await this.prisma.$queryRaw<{
+      id: bigint; bill_no: string; bill_date: Date; payment_mode_id: bigint; payment_mode: string | null
+      user_id: bigint | null; amount: Prisma.Decimal; tendered_change: number
+    }[]>`
+      SELECT p.id, p.bill_no, p.bill_date, p.payment_mode_id, m.payment_mode,
+             p.user_id, p.amount, p.tendered_change
+      FROM kot_bill_payments p
+      LEFT JOIN payment_modes m ON m.client_id = p.client_id AND m.id = p.payment_mode_id
+      WHERE p.client_id = ${clientId} AND p.bill_date BETWEEN ${filters.from} AND ${filters.to}
+        ${filters.userId ? Prisma.sql`AND p.user_id = ${filters.userId}` : Prisma.empty}
+        ${filters.paymentModeId ? Prisma.sql`AND p.payment_mode_id = ${filters.paymentModeId}` : Prisma.empty}
+        AND (
+          EXISTS (SELECT 1 FROM kot_bill_mast b WHERE b.client_id = p.client_id
+            AND b.bill_no = p.bill_no AND b.bill_date = p.bill_date AND b.bill_mode <> 5)
+          OR EXISTS (SELECT 1 FROM kot_prev_bill_mast b WHERE b.client_id = p.client_id
+            AND b.bill_no = p.bill_no AND b.bill_date = p.bill_date AND b.bill_mode <> 5)
+        )
+      ORDER BY p.bill_date DESC, p.id DESC
+      LIMIT ${limit + 1}
+    `
+    return {
+      truncated: payments.length > limit,
+      rows: payments.slice(0, limit).map(p => ({
+        id: p.id, billNo: p.bill_no, billNumber: Number(p.bill_no), billDate: p.bill_date,
+        paymentModeId: p.payment_mode_id, paymentMode: p.payment_mode ?? 'Unknown',
+        userId: p.user_id, amount: Number(p.amount), tenderedChange: Number(p.tendered_change),
+      })),
+    }
+  }
+
   async paymentSource(clientId: bigint, filters: PaymentCollectionFilters, limit: number) {
+    if (filters.restaurant) return this.restaurantPayments(clientId, filters, limit)
     const [payments, activeBills, modes] = await Promise.all([
       Promise.all([this.prisma.billPayments.findMany({
         where: {
@@ -477,6 +524,10 @@ export class PrismaReportStore implements ReportStore {
     }) }
   }
 
+  async restaurantBills(clientId: bigint, filters: RestaurantBillFilters, limit: number) {
+    return this.prisma.$transaction(db => restaurantBills(db, clientId, filters, limit))
+  }
+
   async billSummarySource(clientId: bigint, filters: BillSummaryFilters, limit: number) {
     const [bills, payments, modes, salesmen] = await Promise.all([
       Promise.all([this.prisma.billMaster.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from, lte: filters.to }, bill_mode: { not: 5 }, ...(filters.userId ? { user_id: filters.userId } : {}) }, orderBy: [{ bill_date: 'desc' }, { bill_num: 'desc' }], take: limit + 1 }), this.prisma.prevBillMaster.findMany({ where: { client_id: clientId, bill_date: { gte: filters.from, lte: filters.to }, bill_mode: { not: 5 }, ...(filters.userId ? { user_id: filters.userId } : {}) }, orderBy: [{ bill_date: 'desc' }, { bill_num: 'desc' }], take: limit + 1 })]).then(([current, archived]) => [...current, ...archived]),
@@ -579,6 +630,15 @@ export class PrismaReportStore implements ReportStore {
     }) }
   }
 
+  async restaurantMovement(clientId: bigint, filters: StockReportFilters, period: MovementPeriod, limit: number) {
+    return this.prisma.$transaction(async db => {
+      const snapshot = await new PrismaReportStore(db as unknown as PrismaClient).stockSourceSnapshot(clientId, filters, limit)
+      if (snapshot.truncated) throw new ReportError(422, 'Too many stock variants. Narrow the filters.')
+      const report = await restaurantMovements(db, clientId, period, snapshot.rows, limit)
+      return { ...report, missingCombo: report.missingCombo || !!snapshot.missingCombo }
+    }, { isolationLevel: 'RepeatableRead', timeout: 30000 })
+  }
+
   async stockSource(clientId: bigint, filters: StockReportFilters, limit: number) {
     return this.prisma.$transaction(transaction => new PrismaReportStore(transaction as unknown as PrismaClient).stockSourceSnapshot(clientId, filters, limit), { isolationLevel: 'RepeatableRead', timeout: 30000 })
   }
@@ -606,6 +666,7 @@ export class PrismaReportStore implements ReportStore {
     const dateOnly = new Date(filters.to.toISOString().slice(0, 10))
     const deltas = filters.asOnDate && variants.length ? await this.prisma.$queryRaw<Delta[]>(Prisma.sql`
       SELECT variant_id, SUM(qty) qty FROM (
+${filters.restaurant ? Prisma.empty : Prisma.sql`
         SELECT t.variant_id, -SUM(CASE WHEN t.bill_mode = 3 OR COALESCE(m.refund_against_bill_num, '') <> '' OR t.qty < 0 THEN -ABS(t.qty) ELSE t.qty END) qty
           FROM bill_tran t JOIN bill_master m ON m.client_id=t.client_id AND m.bill_num=t.bill_num AND m.bill_date=t.bill_date
           WHERE t.client_id=${clientId} AND t.bill_date >= ${nextDay} AND t.void_flag=0 AND m.bill_mode<>5 GROUP BY t.variant_id
@@ -614,6 +675,7 @@ export class PrismaReportStore implements ReportStore {
           FROM prev_bill_tran t JOIN prev_bill_master m ON m.client_id=t.client_id AND m.bill_num=t.bill_num AND m.bill_date=t.bill_date
           WHERE t.client_id=${clientId} AND t.bill_date >= ${nextDay} AND t.void_flag=0 AND m.bill_mode<>5 GROUP BY t.variant_id
         UNION ALL
+        `}
         SELECT t.variant_id, SUM(t.qty+t.free_qty) FROM transfer_in_tran t JOIN transfer_in_mast m ON m.id=t.transfer_in_id AND m.client_id=t.client_id
           WHERE t.client_id=${clientId} AND m.status=1 AND m.transfer_in_date>${dateOnly} GROUP BY t.variant_id
         UNION ALL
@@ -640,6 +702,13 @@ export class PrismaReportStore implements ReportStore {
         SELECT variant_id, stock_date FROM stock WHERE client_id=${clientId} AND purchase+free_qty>0 AND stock_date<=${dateOnly}
       ) inward WHERE variant_id IN (${Prisma.join(variants.map(v => v.id))}) GROUP BY variant_id
     `) : []
+    const restaurant = filters.restaurant && filters.asOnDate && variants.length
+      ? await restaurantStockChanges(this.prisma, clientId, nextDay) : null
+    const settings = filters.restaurant && variants.length ? await this.prisma.productPurchaseSettings.findMany({
+      where: { client_id: clientId, variant_id: { in: variants.map(v => v.id) } },
+      select: { variant_id: true, min_stock: true },
+    }) : []
+    const minimums = new Map(settings.map(r => [r.variant_id, Number(r.min_stock)]))
     const dm = new Map(deltas.map(row => [row.variant_id, Number(row.qty)]))
     const im = new Map(inwards.flatMap(row => row.stock_date ? [[row.variant_id, new Date(row.stock_date)] as const] : []))
     const um = new Map(unitTypes.map(r => [r.id, r.unit_type_code || r.unit_type_name]))
@@ -654,10 +723,16 @@ export class PrismaReportStore implements ReportStore {
         variantCode: variant.variant_code, eanCode: variant.ean_code ?? '', hsnCode: product.hsn_code, gstPercentage: rate,
         uom: product.unit_type_id ? um.get(product.unit_type_id) ?? '' : '',
         costPrice: Number(variant.cost_price ?? 0), mrp: Number(variant.mrp ?? 0), salePrice: Number(variant.sale_price ?? 0),
-        lastInwardDate: im.get(variant.id) ?? variant.created_at ?? null,
-        availableQty: Number(variant.variant_qty) - (dm.get(variant.id) ?? 0), sales: 0, purchaseReturn: 0, gstAmount: 0, salesValue: 0, discount: 0 }]
+        lastInwardDate: im.get(variant.id) ?? (filters.restaurant ? null : variant.created_at ?? null),
+        minStock: minimums.get(variant.id),
+        availableQty: Number(variant.variant_qty) - (dm.get(variant.id) ?? 0) + (restaurant?.undo.get(variant.id) ?? 0), sales: 0, purchaseReturn: 0, gstAmount: 0, salesValue: 0, discount: 0 }]
     })
-    return { truncated: variants.length > limit, rows }
+    return { truncated: variants.length > limit, rows, missingCombo: restaurant?.missingCombo }
+  }
+
+  async restaurantKot(clientId: bigint, filters: RestaurantKotFilters, limit: number) {
+    return this.prisma.$transaction(db => restaurantKot(db, clientId, filters, limit),
+      { isolationLevel: 'RepeatableRead', timeout: 30000 })
   }
 
   async kotSource(clientId: bigint, filters: KotReportFilters, limit: number) {

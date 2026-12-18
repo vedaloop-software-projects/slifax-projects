@@ -8,7 +8,7 @@ type Row = Record<string, string | number>
 const pad = (n: number) => String(n).padStart(2, '0')
 
 export async function restaurantRows(db: Prisma.TransactionClient, client_id: bigint, kind: RestaurantKind,
-  dates: RestaurantRange, limit: number): Promise<Row[]> {
+  dates: RestaurantRange, limit: number, filters: { status?: number; search?: string } = {}): Promise<Row[]> {
   const range = { gte: dates.from, lte: dates.to }
   const take = limit + 1
   function checked<T>(rows: T[]) {
@@ -21,7 +21,7 @@ export async function restaurantRows(db: Prisma.TransactionClient, client_id: bi
       orderBy: [{ reservation_time: 'desc' }, { id: 'desc' }],
       select: { id: true, reservation_time: true, reservation_status: true, arrived_at: true,
         no_of_persons: true, duration_minutes: true, rel_table_id: { select: { table_name: true } },
-        rel_customer_id: { select: { customer_name: true } } },
+        rel_customer_id: { select: { customer_name: true, mobile: true } } },
     }))
     const ids = bookings.filter(b => b.reservation_status === 5).map(b => b.id)
     const complete = new Set(ids.length ? (await db.tableSessions.findMany({
@@ -31,11 +31,14 @@ export async function restaurantRows(db: Prisma.TransactionClient, client_id: bi
     return bookings.map(b => {
       const t = zonedParts(b.reservation_time)
       const status = complete.has(b.id) ? 3 : b.reservation_status
-      return { date: businessDateText(b.reservation_time), time: t.hour + ':' + t.minute,
+      const row = { date: businessDateText(b.reservation_time), time: t.hour + ':' + t.minute,
         status: ['', b.arrived_at ? 'Waiting' : 'Reserved', 'No-show', 'Completed', 'Cancelled', 'Checked in'][status] || 'Unknown',
         table: b.rel_table_id.table_name ?? '-', customerName: b.rel_customer_id?.customer_name ?? '-',
         guests: b.no_of_persons, duration: b.duration_minutes }
-    })
+      const query = (filters.search ?? '').trim().toLocaleLowerCase()
+      const searchText = [b.rel_customer_id?.customer_name, b.rel_customer_id?.mobile, b.rel_table_id.table_name].filter(Boolean).join(' ').toLocaleLowerCase()
+      return { ...row, _status: status, _matches: !query || searchText.includes(query) }
+    }).filter(row => (filters.status === undefined || row._status === filters.status) && row._matches).map(({ _status, _matches, ...row }) => row)
   }
   const cancelled = kind === 'cancellation'
   const query = {
