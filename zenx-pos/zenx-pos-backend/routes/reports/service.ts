@@ -108,6 +108,24 @@ export class ReportService {
     return { variants: await this.store.reportVariants(account.client.id, parsed.data.itemCode) }
   }
 
+  async restaurant(account: Account, kind: import('../../models/reports/restaurant.ts').RestaurantKind, input: unknown) {
+    const labels = { reservation: 'Reservation Report', discounts: 'Discounts & Offers Report', cancellation: 'Cancellation Report' }
+    await this.authorize(account, [labels[kind]])
+    const parsed = z.object({ fromDate: date, toDate: date, page, exportAll }).safeParse(input)
+    if (!parsed.success) throw new ApiError(422, 'Invalid report filters.')
+    const { fromDate, toDate } = parsed.data
+    const calendar = this.range(fromDate, toDate, true)
+    if (!this.store.restaurantRows) throw new ApiError(503, 'Restaurant reports are unavailable.')
+    const result = await this.store.restaurantRows(account.client.id, kind, {
+      ...this.range(fromDate, toDate), calendarFrom: calendar.from, calendarTo: calendar.to,
+    }, this.scanLimit)
+    const rows = result.map((row, index) => ({ ...row, id: index + 1 }))
+    const fields = kind === 'reservation' ? ['guests'] : kind === 'discounts' ? ['discountAmount', 'billAmount'] : ['amount']
+    const totals = Object.fromEntries(fields.map(field => [field,
+      result.reduce((sum, r) => sum + Math.round(Number(r[field] ?? 0) * 100), 0) / 100]))
+    return { rows: this.pageRows(rows, parsed.data), pagination: this.pagination(rows.length, parsed.data.page), totals, options: {} }
+  }
+
   async dashboard(account: Account, restaurant = false) {
     return this.store.dashboard(account.client.id, new Date(), restaurant)
   }

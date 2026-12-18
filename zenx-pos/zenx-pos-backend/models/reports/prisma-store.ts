@@ -1,3 +1,4 @@
+import { restaurantRows, type RestaurantKind, type RestaurantRange } from './restaurant.ts'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { businessDateText, zonedParts, zonedTime, zoneOffsetText } from '../system/business-time.ts'
 import type { StockMovementSource } from './stock-movement.ts'
@@ -13,6 +14,10 @@ const billKey = (number: number, date: Date) => `${number}:${businessDateText(da
 export class PrismaReportStore implements ReportStore {
   private readonly prisma: PrismaClient
   constructor(prisma: PrismaClient) { this.prisma = prisma }
+
+  async restaurantRows(clientId: bigint, kind: RestaurantKind, dates: RestaurantRange, limit: number) {
+    return this.prisma.$transaction(db => restaurantRows(db, clientId, kind, dates, limit))
+  }
 
   async dashboard(clientId: bigint, now: Date, restaurant = false): Promise<DashboardData> {
     // Days follow the tenant's timezone; the container clock runs on UTC.

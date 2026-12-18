@@ -188,6 +188,7 @@ export type DashboardData = {
 }
 
 export interface ReportStore {
+  restaurantRows?(clientId: bigint, kind: import('./restaurant.ts').RestaurantKind, dates: import('./restaurant.ts').RestaurantRange, limit: number): Promise<Record<string, string | number>[]>
   // Variant name (pack size) by variant id, for detail rows.
   variantNames?(clientId: bigint, variantIds: bigint[]): Promise<Map<string, string>>
   dashboard(clientId: bigint, now: Date, restaurant?: boolean): Promise<DashboardData>
