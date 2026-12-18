@@ -352,7 +352,7 @@ export class ReportService {
     if (source.truncated) throw new ApiError(422, `Stock movement report exceeds the ${this.scanLimit} row limit. Narrow the filters or choose a later From date.`)
     const day = (value: Date) => value.toISOString().slice(0, 10)
     const { rows, totals } = stockMovementRows(source, day(from), day(to), parsed.data.reportType)
-    return { rows: await this.withVariantNames(account, this.pageRows(rows, parsed.data)), totals, pagination: this.pagination(rows.length, parsed.data.page), options }
+    return { rows: await this.withVariantNames(account, this.pageRows(rows, parsed.data)), totals, valuationNote: null, pagination: this.pagination(rows.length, parsed.data.page), options }
   }
 
   async transfer(account: Account, direction: 'in' | 'out' | 'adjustment', input: unknown) {
