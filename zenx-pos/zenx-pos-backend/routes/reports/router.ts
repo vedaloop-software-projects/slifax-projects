@@ -22,6 +22,15 @@ export function createReportRouter(auth: AuthService, service: ReportService) {
   router.post('/getStockAdjustmentReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Stock adjustment report fetched successfully.', data: await service.transfer(account(response), 'adjustment', request.body) }) }))
   router.post('/getStockMovementReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Stock movement report fetched successfully.', data: await service.stockMovement(account(response), request.body) }) }))
   router.post('/getStockStatusReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Stock status report fetched successfully.', data: await service.stockStatus(account(response), request.body) }) }))
+  for (const [path, kind] of [
+    ['/getReservationReport', 'reservation'],
+    ['/getDiscountsOffersReport', 'discounts'],
+    ['/getCancellationReport', 'cancellation'],
+  ] as const) {
+    router.post(path, protectedRoute, jsonOnly, handle(async (request, response) => {
+      response.json({ success: true, data: await service.restaurant(account(response), kind, request.body) })
+    }))
+  }
   router.post('/getKotReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'KOT report fetched successfully.', data: await service.kot(account(response), request.body) }) }))
   router.post('/getSalesmanReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Salesman report fetched successfully.', data: await service.salesman(account(response), request.body) }) }))
   router.post('/getCustomerSalesReport', protectedRoute, jsonOnly, handle(async (request, response) => { response.json({ success: true, message: 'Customer sales report fetched successfully.', data: await service.customerSales(account(response), request.body) }) }))
