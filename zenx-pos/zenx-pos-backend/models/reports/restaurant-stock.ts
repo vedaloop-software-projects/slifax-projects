@@ -33,7 +33,17 @@ export async function restaurantStockChanges(db: Prisma.TransactionClient, clien
       missingCombo = true
       continue
     }
-    const saved = line.combo_snapshot ? JSON.parse(line.combo_snapshot) : null
+    let saved: unknown = null
+    if (line.combo_snapshot) {
+      try {
+        saved = JSON.parse(line.combo_snapshot)
+      } catch {
+        // Old or manually edited rows may contain invalid JSON. Keep the
+        // report available and mark the combo valuation as incomplete.
+        missingCombo = true
+        continue
+      }
+    }
     for (const part of stockRows([{ ...line, combo_snapshot: saved }])) {
       if (end) {
         const push = (date: Date, kind: StockMovement['kind']) => {
