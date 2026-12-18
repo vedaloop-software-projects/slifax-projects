@@ -999,7 +999,7 @@ test('restaurant movements use the Stock Status snapshot, including idle variant
         if (!query.sql.includes('BETWEEN')) return [{ variant_id: 5n, product_id: 1n, bill_mode: 1, qty: 2 }]
         const line = { bill_date: new Date('2026-10-20T10:00Z'), updated_at: new Date('2026-10-21T12:00Z'), price: 10,
           bill_mode: 5, variant_id: 9n, product_id: 3n, qty: 3, combo_snapshot: JSON.stringify({ parts: [{ productId: 1, variantId: 5, quantity: 2 }] }) }
-        return [line, { ...line, bill_mode: 1, qty: 1 }]
+        return [line, { ...line, bill_mode: 1, qty: 1 }, { ...line, qty: 1, combo_snapshot: '{bad json' }]
       }
       if (query.sql.includes('BETWEEN')) return [{ day: new Date('2026-10-20'), kind: 'purchase', variant_id: 5n, qty: 4, free: 2, returned: 1 }]
       return [{ variant_id: 5n, qty: 1 }]
@@ -1019,5 +1019,6 @@ test('restaurant movements use the Stock Status snapshot, including idle variant
     assert.equal(report.totals.sales, 8)
     assert.equal(report.totals.refund, 6)
     assert.equal(report.rows.length, reportType === 'summary' ? 1 : 3)
+    assert.ok(report.valuationNote)
   }
 })
