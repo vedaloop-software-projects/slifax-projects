@@ -590,3 +590,46 @@ test('stock movement source classifies transfers, adjustments, bills, KOT lines,
   assert.deepEqual(source.variants.map(row => [row.category, row.currentQty]), [['Food', 40]])
   assert.equal((await new PrismaReportStore(fake as never).stockMovementSource(7n, { fromDay: at('2026-10-01T00:00:00Z'), from: at('2026-09-30T18:30:00Z') }, 5)).truncated, true)
 })
+
+test('restaurant reports enforce exact permissions, page results and total all rows', async () => {
+  const auth = new Auth()
+  auth.permissions[0]!.subFeature = 'Discounts & Offers Report'
+  const store = Object.assign(new Store(), { restaurantRows: async (client: bigint) => {
+    assert.equal(client, 7n)
+    return [{ discountAmount: 4.20, billAmount: 91 }, { discountAmount: 2.1, billAmount: 35 }]
+  } })
+  const service = new ReportService(store, auth, 1)
+  const request = { fromDate: '01-12-2026', toDate: '02-12-2026' }
+  await assert.rejects(service.restaurant(account, 'reservation', request), /permission/)
+  await assert.rejects(service.restaurant(account, 'cancellation', request), /permission/)
+  const data = await service.restaurant(account, 'discounts', request)
+  assert.equal(data.rows.length, 1)
+  assert.equal(data.totals.discountAmount, 6.3)
+  assert.equal(data.pagination.totalRecords, 2)
+  assert.equal((await service.restaurant(account, 'discounts', { ...request, exportAll: true })).rows.length, 2)
+})
+
+test('restaurant reports distinguish checked out bookings, offers and partial cancellations', async () => {
+  const { restaurantRows } = await import('../../../models/reports/restaurant.ts')
+  const day = new Date('2026-12-01T08:00:00Z')
+  const dates = { from: day, to: day, calendarFrom: day, calendarTo: day }
+  const ticket = { kot_no: '10', kot_date: day }
+  const bill = { bill_no: '8', bill_date: day, grand_total: 95, discount: 5, coupon_id: 3n }
+  const db = {
+    tableReservations: { findMany: async () => [{ id: 1n, reservation_time: day, reservation_status: 5,
+      no_of_persons: 3, duration_minutes: 60, rel_table_id: { table_name: 'A' } }] },
+    tableSessions: { findMany: async () => [{ reservation_id: 1n }] },
+    kotBillMast: { findMany: async () => [bill] }, kotPrevBillMast: { findMany: async () => [bill] },
+    audits: { findMany: async () => [{ created_at: day, description: 'KOT bill 8 saved with coupon #3, amount 5.00' }] },
+    kotMast: { findMany: async () => [ticket] },
+    kotTran: { findMany: async () => [{ qty: 2, rel_kot_id: { ...ticket, kot_no: '11' }, rel_product_id: { product_full_name: 'Tea' } }] },
+  } as unknown as Parameters<typeof restaurantRows>[0]
+  assert.equal((await restaurantRows(db, 7n, 'reservation', dates, 100))[0]?.status, 'Completed')
+  const offers = await restaurantRows(db, 7n, 'discounts', dates, 100)
+  assert.equal(offers.length, 1)
+  assert.equal(offers[0]?.offer, 'Coupon')
+  assert.equal(offers[0]?.discountAmount, 5)
+  const rows = await restaurantRows(db, 7n, 'cancellation', dates, 100)
+  assert.deepEqual(rows.map(r => r.type).sort(), ['Bill', 'Item', 'KOT'])
+  assert.equal(rows.find(r => r.type === 'Item')?.detail, '2 x Tea')
+})
