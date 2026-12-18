@@ -32,7 +32,7 @@ export async function printLines(db: Db, c: bigint, items: Line[]) {
     where: { client_id: c, id: { in: items.map(x => x.variant_id) } },
   });
   return items.map(x => ({
-    ...(x.combo_snapshot ? { combo: snapshot(x.combo_snapshot) } : {}),
+    ...(x.combo_snapshot && !snapshot(x.combo_snapshot)?.addOns ? { combo: snapshot(x.combo_snapshot) } : {}),
     kotTranId: Number(x.id ?? 0), productId: Number(x.product_id),
     categoryId: Number(products.find(p => p.id === x.product_id)?.category_id) || null,
     productFullName: products.find(p => p.id === x.product_id)?.product_full_name ?? null,
@@ -41,7 +41,7 @@ export async function printLines(db: Db, c: bigint, items: Line[]) {
     qty: Number(x.qty), price: Number(x.price),
     amount: Number(x.amount ?? Number(x.qty) * Number(x.price)),
     itemStatus: x.item_status ?? 1, itemStatusName: statusName(x.item_status ?? 1),
-    remarks: x.remarks ?? null,
+    remarks: [snapshot(x.combo_snapshot)?.addOns?.map(a => '+ ' + a.name).join(', '), x.remarks].filter(Boolean).join('\n') || null,
   }));
 }
 
