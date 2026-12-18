@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { ApiError } from '../../routes/auth/service.ts'
@@ -5,7 +6,8 @@ import { ApiError } from '../../routes/auth/service.ts'
 type Db = Prisma.TransactionClient
 const id = z.number().int().positive().safe()
 export const comboSelection = z.object({
-  id,
+  // Zero identifies optional product add-ons. Catalog combo IDs are positive.
+  id: z.union([id, z.literal(0)]),
   picks: z.array(z.object({ groupId: id, variantId: id })).max(2000),
 })
 export type Selection = z.infer<typeof comboSelection>
@@ -17,7 +19,7 @@ type Definition = {
   id: number; name: string; basePrice: number; fixed: Part[]
   groups: { id: number; name: string; min: number; max: number; options: Part[] }[]
 }
-type Snapshot = { selection: Selection; name: string; basePrice: number; price: number; parts: Part[] }
+type Snapshot = { addOns?: ReturnType<typeof activeAddOns>; selection: Selection; name: string; basePrice: number; price: number; parts: Part[] }
 export const snapshot = (value: unknown) => value as Snapshot | null
 export function comboData(value: unknown) {
   return value ? { combo_snapshot: value as Prisma.InputJsonValue } : {}
@@ -110,10 +112,35 @@ export function resolveCombo(def: Definition | null | undefined, input: Selectio
   return { selection: { id: def.id, picks }, price, basePrice: def.basePrice, name: def.name, parts }
 }
 
+// Products store JSON without persistent option IDs. Bind a pick to the
+// catalog entry and price so a stale menu cannot silently change an order.
+export function activeAddOns(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((a, index) => {
+    const name = typeof a?.name === 'string' ? a.name.trim() : ''
+    const price = Number(a?.price ?? 0)
+    if (!name || Number(a.status ?? 1) !== 1 || !Number.isFinite(price) || price < 0) return []
+    const key = createHash('sha256').update(JSON.stringify([index, name, price])).digest().readUIntBE(0, 6) + 1
+    return [{ id: key, name, price, priority: Number(a.priority ?? index + 1) }]
+  }).sort((a, b) => a.priority - b.priority)
+}
+
+export function resolveLine(def: Definition | null | undefined, input: Selection | undefined,
+  qty: number, product: { add_ons?: unknown; product_full_name: string } | undefined, base: unknown): Snapshot | null {
+  if (input?.id !== 0 || def !== undefined) return resolveCombo(def, input, qty)
+  const addOns = activeAddOns(product?.add_ons).filter(a =>
+    input.picks.some(p => p.groupId === 1 && p.variantId === a.id))
+  if (!product || !addOns.length || addOns.length !== input.picks.length)
+    return invalid('Add-ons have changed. Refresh the menu and choose again.')
+  const basePrice = Number(base)
+  const price = addOns.reduce((sum, a) => sum + Math.round(a.price * 100), Math.round(basePrice * 100)) / 100
+  return { selection: input, name: product.product_full_name, basePrice, price, addOns, parts: [] }
+}
+
 export function stockRows(rows: { product_id: bigint; variant_id: bigint; qty: unknown; combo_snapshot?: unknown }[]) {
   return rows.flatMap(row => {
     const combo = snapshot(row.combo_snapshot)
-    return combo ? combo.parts.map(part => ({
+    return combo && !combo.addOns ? combo.parts.map(part => ({
       product_id: BigInt(part.productId), variant_id: BigInt(part.variantId),
       qty: part.quantity * Number(row.qty), component: true,
     })) : [{ product_id: row.product_id, variant_id: row.variant_id, qty: Number(row.qty), component: false }]
