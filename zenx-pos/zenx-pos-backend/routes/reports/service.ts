@@ -1,5 +1,5 @@
 import { restaurantStockReport } from '../../models/reports/restaurant-stock.ts'
-import { paymentCollections } from '../../models/reports/payment-collections.ts'
+import { paymentCollections } from '../../models/reports/payments/payment-collections.ts'
 import { z } from 'zod'
 import type { Account, AuthStore } from '../../models/auth/contracts.ts'
 import type { ReportStore, SalesSourceRow, StockSourceRow } from '../../models/reports/contracts.ts'
