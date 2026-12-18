@@ -1,6 +1,6 @@
 import { restaurantDayStatus, requireOpenDay } from './dining/day-status.ts';
 import { restaurantReport, validateDay, closeRestaurant } from './day-close.ts';
-import { menuCombos, resolveCombo, comboData, selectionKey, snapshot, stockRows, type Selection } from './combos.ts'
+import { menuCombos, resolveLine, comboData, selectionKey, snapshot, stockRows, type Selection } from './combos.ts'
 import { sessionPrinting, orderPrint, printLines } from './receipts/printing.ts';
 import { readPrinting } from '../settings/printing.ts';
 import { closeCancelledSession, lockDining } from "./dining/lock.ts";
@@ -272,7 +272,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
 
     const tiers = saleTiers ?? await purchaseTiersForCart(db, clientId, groupOfferLines(rows), businessCalendarDay());
     const draft = rows.map((row) => {
-      const vipPrice = row.combo_snapshot || tiers.has(row.id) ? undefined : prices.get(`${row.product_id}:${row.variant_id}`);
+      const saved = snapshot(row.combo_snapshot);
+      const vipBase = (saved && !saved.addOns) || tiers.has(row.id) ? undefined : prices.get(`${row.product_id}:${row.variant_id}`);
+      const vipPrice = vipBase == null ? undefined : vipBase + (saved ? cents(saved.price - saved.basePrice) / 100 : 0);
       const gross =
         vipPrice == null
           ? cents(Number(row.amount))
@@ -881,7 +883,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             await t.kotTran.createMany({
               data: items.map((i) => {
                 const v = variants.find((v) => v.id === BigInt(i.variantId))!;
-                const combo = resolveCombo(definitions.get(v.id), i.combo, i.qty);
+                const combo = resolveLine(definitions.get(v.id), i.combo, i.qty, products.find(p => p.id === v.product_id), v.dine_in_price);
                 const price = combo?.price ?? v.dine_in_price;
                 return {
                   client_id: c,
@@ -1540,9 +1542,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const current = x.lineId ? await this.p.kotTempTran.findFirst({ where }) : null;
         if (x.lineId && !current) throw new Error("Bill changed. Refresh the cart and retry.");
         const stored = snapshot(current?.combo_snapshot);
-        if (stored && (!Number.isInteger(num(x.qty)) || selectionKey(selection) !== selectionKey(stored.selection)))
+        if (stored && ((!stored.addOns && !Number.isInteger(num(x.qty))) || selectionKey(selection) !== selectionKey(stored.selection)))
           throw new Error("Invalid combo quantity or selection.");
-        const combo = stored ?? resolveCombo((await menuCombos(this.p, c, [found.v])).get(variantId), selection, num(x.qty));
+        const combo = stored ?? resolveLine((await menuCombos(this.p, c, [found.v])).get(variantId), selection, num(x.qty), found.p, num(x.billType) === 1 ? found.v.dine_in_price : found.v.take_away_price);
         const price = combo?.price ?? (num(x.billType) === 1 ? found.v.dine_in_price : found.v.take_away_price);
         const existing = current ?? (combo
           ? (await this.p.kotTempTran.findMany({ where })).find(row => {
@@ -1557,11 +1559,16 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         const settings = await this.p.billingSettings.findFirst({
           where: { client_id: c },
         });
-        if (
-          !combo && (settings?.allow_negative_inventory ?? 1) !== 1 &&
-          quantity > found.v.variant_qty
-        )
-          throw new Error("Insufficient stock.");
+        if ((!combo || combo.addOns) && (settings?.allow_negative_inventory ?? 1) !== 1) {
+          if (quantity > found.v.variant_qty) throw new Error("Insufficient stock.");
+          // Plain and customized lines consume the same parent variant.
+          const siblings = await this.p.kotTempTran.findMany({
+            where: { ...where, id: existing ? { not: existing.id } : undefined },
+            select: { qty: true },
+          });
+          const required = siblings.reduce((total, row) => total + Number(row.qty), quantity);
+          if (required > found.v.variant_qty) throw new Error("Insufficient stock.");
+        }
         const tax = Number(found.t?.tax_percent ?? 0),
           amount = quantity * price,
           now = new Date();

@@ -166,7 +166,7 @@ async function buildReport(db: Db, a: Account, date: Date) {
     comboQty = 0;
   for (const line of comboLines) {
     const id = billKey(line);
-    if (!balances.has(id) || !line.combo_snapshot) continue;
+    if (!balances.has(id) || !line.combo_snapshot || (line.combo_snapshot as { addOns?: unknown }).addOns) continue;
     const name = String(
       (line.combo_snapshot as { name?: string }).name || "Combo"
     );
