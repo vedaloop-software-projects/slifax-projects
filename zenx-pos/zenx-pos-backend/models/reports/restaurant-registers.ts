@@ -5,7 +5,7 @@ export type Register = 'margin' | 'gst' | 'customer'
 export type SaleLine = {
   date: string; bill: string; billNo: string; customerId: bigint | null
   product: bigint; variant: bigint; code: string; name: string; category: string
-  qty: number; net: number; discount: number; tax: number; rate: number; charges: number; snapshot?: unknown
+  unitPrice: number; qty: number; net: number; discount: number; tax: number; rate: number; charges: number; snapshot?: unknown
 }
 type Labels = Record<string, string | number>
 const bucket = () => ({ bills: new Set<string>(), qty: 0, net: 0, tax: 0, discount: 0, cost: 0, charges: 0, rates: new Map<number, { base: number; tax: number }>() })
@@ -34,6 +34,10 @@ export async function salesRegister(db: Prisma.TransactionClient, client_id: big
       labels.customerId = l.customerId?.toString() ?? '-'
       labels.customerName = l.customerId ? customers.get(l.customerId) || 'Customer ' + l.customerId : 'Walk-in'
       dimensions.push(String(l.customerId))
+      if (detailed) {
+        labels.unitPrice = l.unitPrice
+        dimensions.push(String(l.unitPrice))
+      }
     }
     if (detailed && kind !== 'margin') {
       labels.billNo = l.billNo

@@ -39,19 +39,21 @@ export async function restaurantKot(db: Prisma.TransactionClient, client_id: big
     tables: tables.map(t => ({ value: Number(t.id), label: t.table_name })),
   }
   const totals = counts()
-  const days = new Map<string, Record<string, number>>()
+  const days = new Map<string, { date: string; waiter: string; counts: Record<string, number> }>()
+  const waiterNames = new Map(users.map(u => [u.id, u.name || 'User ' + u.id]))
   for (const ticket of tickets) {
     const date = calendarDate(ticket.kot_date!)
-    const day = days.get(date) ?? counts()
+    const key = date + ':' + ticket.waiter_id
+    const day = days.get(key) ?? { date, waiter: waiterNames.get(ticket.waiter_id ?? 0n) ?? '-', counts: counts() }
     const field = fields[ticket.kot_status] ?? 'unknown'
-    for (const group of [day, totals]) {
+    for (const group of [day.counts, totals]) {
       group.kotCount += 1
       group[field] = (group[field] ?? 0) + 1
     }
-    days.set(date, day)
+    days.set(key, day)
   }
   if (filters.reportType === 'summary') {
-    return { options, totals, rows: [...days].map(([date, values], i) => ({ id: i + 1, date, ...values })) }
+    return { options, totals, rows: [...days.values()].map(({ date, waiter, counts }, i) => ({ id: i + 1, date, waiter, ...counts })) }
   }
 
   const items = await db.kotTran.findMany({
@@ -63,7 +65,6 @@ export async function restaurantKot(db: Prisma.TransactionClient, client_id: big
   const products = await db.products.findMany({ where: { client_id, id: { in: [...new Set(items.map(i => i.product_id))] } },
     select: { id: true, product_full_name: true } })
   const names = new Map(products.map(p => [p.id, p.product_full_name]))
-  const waiterNames = new Map(users.map(u => [u.id, u.name || 'User ' + u.id]))
   const tableNames = new Map(tables.map(t => [t.id, t.table_name]))
   const direct = tickets.flatMap(t => t.direct_bill_id ? [t.direct_bill_id] : [])
   const bills = direct.length ? await db.kotBillMast.findMany({ where: { client_id, id: { in: direct } },
