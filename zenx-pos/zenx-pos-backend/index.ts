@@ -148,6 +148,12 @@ import { PurchaseAccountsStore } from './models/purchase/accounts-store.ts'
 import { PurchaseReportStore } from './models/purchase/reports-store.ts'
 import { PurchaseService } from './routes/purchase/service.ts'
 import { createPurchaseRouter } from './routes/purchase/router.ts'
+import { PrismaInvoiceImportStore } from './models/riskedge/prisma-store.ts'
+import { RiskEdgeService } from './routes/riskedge/service.ts'
+import { createRiskEdgeRouter } from './routes/riskedge/router.ts'
+import { PrismaRetailZenxStore } from './models/retailzenx/prisma-store.ts'
+import { RetailZenxService } from './routes/retailzenx/service.ts'
+import { createRetailZenxAdminRouter, createRetailZenxRouter } from './routes/retailzenx/router.ts'
 import { PrismaAiCreditStore } from './models/ai/credits.ts'
 import { PrismaAiDataStore } from './models/ai/data-store.ts'
 import { AiService } from './routes/ai/service.ts'
@@ -187,6 +193,8 @@ const whatsApp = whatsAppStore ? new WhatsAppService(whatsAppStore, whatsAppProv
 const whatsAppDispatcher = whatsAppStore ? new WhatsAppDispatcher(whatsAppStore, whatsAppProvider, (message, error) => console.error(message, error instanceof Error ? error.message : error)) : undefined
 if (whatsApp && whatsAppDispatcher) { whatsApp.onQueued = () => whatsAppDispatcher.kick(); whatsAppDispatcher.start() }
 const integrations = database ? new IntegrationService(new PrismaIntegrationStore(database.prisma, cache), credentialVault, undefined, undefined, platformCashfree) : undefined
+// RetailZenx (desktop POS) sync: shared by its sync API and its super admin routes.
+const retailZenx = database ? new RetailZenxService(new PrismaRetailZenxStore(database.prisma), credentialVault, cache) : undefined
 const passwordResetRequests = database ? new PasswordResetRequestService(new PrismaPasswordResetRequestStore(database.prisma)) : undefined
 const sessions = database ? new PrismaSessionStore(database.prisma) : undefined
 const platformSettings = database ? new PrismaPlatformSettingsStore(database.prisma) : undefined
@@ -287,6 +295,10 @@ const apiRouters = database ? (() => {
 
   // Purchase Management - sasi-dev
   createPurchaseRouter(auth, purchase, plans, account => store.listPurchaseAccess(account.client.id, account.user.roleId, account.user.isAdmin === 1)),
+  // RiskEdge Invoice Vision: sign-in link, POS Export webhook and the bills it sends - sasi-dev
+  createRiskEdgeRouter(auth, new RiskEdgeService(new PrismaInvoiceImportStore(database.prisma), integrations!.store, purchase, credentialVault), plans, account => store.listPurchaseAccess(account.client.id, account.user.roleId, account.user.isAdmin === 1)),
+  // RetailZenx sync API (store sync key, no login) - sasi-dev
+  createRetailZenxRouter(retailZenx!),
 
   // ZenxPOS AI - sasi-dev
   createAiRouter(auth, ai)
@@ -301,7 +313,7 @@ const webRouters = database ? (() => {
   // Admin writes must come from the admin's own origin (CSRF); see routes/admin/session.ts.
   const adminGuard = Router()
   adminGuard.use(adminOriginGuard(adminPath, (process.env.ADMIN_ALLOWED_ORIGINS ?? '').split(','), process.env.NODE_ENV === 'production'))
-  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createClientAiAdminRouter(adminService, new ClientAiAdminService(database.prisma), adminSecret, adminPath), createClientPurchaseAdminRouter(adminService, new ClientPurchaseAdminService(database.prisma), adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlanAdminRouter(adminService, plans!, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
+  return [adminGuard, createWhatsAppAdminRouter(adminService, whatsApp!, adminSecret, adminPath), createClientAiAdminRouter(adminService, new ClientAiAdminService(database.prisma), adminSecret, adminPath), createRetailZenxAdminRouter(adminService, retailZenx!, adminSecret, adminPath), createClientPurchaseAdminRouter(adminService, new ClientPurchaseAdminService(database.prisma), adminSecret, adminPath), createAdminRouter(adminService, adminSecret, adminPath, new DiskBillFormatStorage(publicDirectory), passwordResetRequests!), createClientAdminRouter(adminService, clientAdminService, adminSecret, adminPath), createIntegrationAdminRouter(adminService, integrations!, adminSecret, adminPath), createSupportAdminRouter(adminService, support!, adminSecret, adminPath), createWebsiteEnquiryAdminRouter(adminService, websiteEnquiries!.store, adminSecret, adminPath), createPlanAdminRouter(adminService, plans!, adminSecret, adminPath), createPlatformAdminRouter({ admins: adminService, store: new PrismaPlatformAdminStore(database.prisma), settings: platformSettings!, sessions: sessions!, registrations: registrations!, letterheads: new PrismaLetterheadStore(database.prisma) }, adminSecret, adminPath)]
 })() : undefined
 const readiness = database ? { async check() { await database.check(); await redis?.check() } } : undefined
 const server = createServer(createApp(readiness, apiRouters, publicDirectory, webRouters, support))
