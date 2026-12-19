@@ -1884,7 +1884,6 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             const cancelledAt = new Date();
             await t.audits.create({data: audit(a, "kot_bill_cancel", JSON.stringify({
               billId: String(bill.id), billNo: bill.bill_no, billDate: bill.bill_date, amount: bill.grand_total,
-              reason: x.reason, refundReference: x.refundReference || null,
             }), cancelledAt)});
             await t.kotBillMast.update({
               where: { id: bill.id, client_id: c, bill_mode: {not: 5} },
