@@ -187,8 +187,6 @@ const schemas: Record<AdvancedKotOperation, z.ZodType> = {
   getKotDayCloseReport: object({ date, statusOnly: z.boolean().optional(), settlementSessionId: id.optional(), summary: z.boolean().optional(), latestBillOnly: z.boolean().optional() }),
   kotDayClose: strictObject({date:date.optional()}),
   kotOveringBill: object({
-    reason: z.string().trim().min(1).max(200),
-    refundReference: z.string().trim().max(100).optional(),
     billDate: date,
     billNo: z.union([id, z.string().trim().min(1).max(255)]),
   }),

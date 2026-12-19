@@ -915,7 +915,7 @@ test('a second KOT keeps the session, current waiter, canonical price, and kitch
     tableSessionId: 1, items: [{ productId: 1, variantId: 2, qty: 1, price: 100 }],
   }), /KOT is disabled/);
 });
-const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},getKotCustomerDiscount:{customerId:30},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},applyKotItemDiscount:{lineId:2,tableSessionId:null,discountPercentage:10},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{reason:'Duplicate',billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
+const ids={kotId:1,kotTranId:2},pay=[{paymentModeId:1,amount:100}],valid:Record<AdvancedKotOperation,unknown>={addMoreItems:{tableSessionId:1,items:[{productId:1,variantId:2,qty:1,price:100,remarks:null}],remarks:null},updateKotItemPreparing:ids,updateKotItemReady:ids,updateKotItemServed:ids,cancelKotItem:ids,addToTemp:{tableId:1},getKotTempBillItems:{},getKotCustomerDiscount:{customerId:30},applyCoupon:{customerId:1,totalAmount:100,couponCode:'SAVE'},getKotComplimentary:{billType:2},getKotBillBusters:{},applyBillDiscount:{discountPercentage:10,couponId:null},applyKotItemDiscount:{lineId:2,tableSessionId:null,discountPercentage:10},saveTableBill:{tableSessionId:1,totalAmount:100,payment:pay},addDirectBillItem:{productId:1,variantId:2,qty:1,billType:2},saveTakeawayBill:{billType:2,totalAmount:100,payment:pay},KotClearTempBill:{},KotSuspendBill:{customerName:'Nila',customerMobile:null},getKotSuspendedBills:{},KotResumeSuspendedBill:{suspendedNumber:'K1'},getKotDayCloseReport:{date:'08-10-2026'},kotDayClose:{},kotOveringBill:{billDate:'08-10-2026',billNo:'1'},getKotPrint:{billDate:'08-10-2026',billNumber:'1'}};
 test('advanced KOT operations validate and enforce server permissions',async()=>{const store=new Store(),service=new KotAdvancedService(store,new Auth());for(const operation of advancedKotOperations)assert.deepEqual(await service.execute(operation,account,valid[operation]),{operation});assert.deepEqual(store.calls,advancedKotOperations)});
 test('advanced KOT rejects invalid inputs and missing grants',async()=>{const auth=new Auth(),service=new KotAdvancedService(new Store(),auth);await assert.rejects(()=>service.execute('addMoreItems',account,{tableSessionId:1,items:[]}),(e:ApiError)=>e.status===422);auth.permissions[0]!.edit=0;await assert.rejects(()=>service.execute('cancelKotItem',account,ids),(e:ApiError)=>e.status===403)});
 test('direct takeaway uses canonical takeaway price and tenant tax settings',async()=>{let created:Record<string,unknown>|undefined;const fake={products:{findFirst:async(_x:unknown)=>({id:1n,tax_id:9n})},productVariants:{findFirst:async()=>({id:2n,product_id:1n,variant_qty:10,dine_in_price:500,take_away_price:420})},taxes:{findFirst:async()=>({tax_percent:5})},billingSettings:{findFirst:async()=>({exclusive_gst_billing:1})},kotTempTran:{findFirst:async()=>null,create:async({data}:{data:Record<string,unknown>})=>(created=data)}};const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient);await store.execute('addDirectBillItem',account,{productId:1,variantId:2,qty:2,billType:2});assert.equal(created?.price,420);assert.equal(created?.amount,840);assert.equal(created?.gst_amount,42)});
@@ -929,7 +929,7 @@ test('cancelling a KOT bill returns its stock and resyncs product quantities',as
     $transaction:async(run:(t:unknown)=>Promise<unknown>,options:{isolationLevel?:string})=>(isolation=options?.isolationLevel,run(fake)),
     $queryRaw:async()=>[],
     audits:{create:async({data}:{data:{description:string,user_id:bigint}})=>{
-      assert.equal(JSON.parse(data.description).reason,'Duplicate')
+      assert.equal(JSON.parse(data.description).billNo,'K7')
       assert.equal(data.user_id,account.user.id)
     }},
     kotMast:{findFirst:async()=>null},
@@ -939,10 +939,10 @@ test('cancelling a KOT bill returns its stock and resyncs product quantities',as
     products:{updateMany:async({where,data}:{where:{id:bigint},data:{qoh:number}})=>(qoh.push([where.id,data.qoh]),{count:1})},
   }
   const store=new PrismaKotAdvancedStore(openDay(fake) as unknown as PrismaClient)
-  assert.deepEqual(await store.execute('kotOveringBill',account,{reason:'Duplicate',billDate:'30-10-2026',billNo:'K7'}),{cancelled:true})
+  assert.deepEqual(await store.execute('kotOveringBill',account,{billDate:'30-10-2026',billNo:'K7'}),{cancelled:true})
   assert.deepEqual(increments,[[2n,3],[4n,1]]);assert.deepEqual(qoh,[[1n,12]]);assert.equal(mode,5);assert.equal(isolation,'Serializable')
   // A second cancel finds no open bill, so stock is not returned twice.
-  await assert.rejects(()=>store.execute('kotOveringBill',account,{reason:'Duplicate',billDate:'30-10-2026',billNo:'K7'}),/KOT bill not found/)
+  await assert.rejects(()=>store.execute('kotOveringBill',account,{billDate:'30-10-2026',billNo:'K7'}),/KOT bill not found/)
   assert.equal(increments.length,2)
 })
 
@@ -1311,7 +1311,7 @@ test('pending days block new restaurant bills and KOTs, but allow only the pendi
     await assert.rejects(service.execute(op,account,valid[op]),/Close 10-01-2025/)
 })
 
-test('restaurant cancellation requires a reason and edit permission and rejects archived previews', async () => {
+test('restaurant cancellation requires edit permission and rejects archived previews', async () => {
   const auth = new Auth()
   const service = new KotAdvancedService(new PrismaKotAdvancedStore({
     kotBillMast: { findFirst: async () => null },
@@ -1321,11 +1321,11 @@ test('restaurant cancellation requires a reason and edit permission and rejects 
     billDate, billNumber: '17', cancellationPreview: true,
   }), /Closed bills/)
   await assert.rejects(service.execute('kotOveringBill', account, {
-    billDate, billNo: '17', reason: '  ',
+    billDate, billNo: '',
   }), (e: ApiError) => e.status === 422)
   auth.permissions[0]!.edit = 0
   await assert.rejects(service.execute('kotOveringBill', account, {
-    billDate, billNo: '17', reason: 'Duplicate',
+    billDate, billNo: '17',
   }), (e: ApiError) => e.status === 403)
 })
 
