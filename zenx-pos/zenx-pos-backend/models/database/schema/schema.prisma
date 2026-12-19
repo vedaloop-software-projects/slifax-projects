@@ -749,8 +749,8 @@ model HardwareSettings {
   weighing_parity String @default("none") @db.VarChar(10)
   cash_drawer_pin Int @default(0) @db.TinyInt
   open_drawer_after_sale Int @default(1) @db.TinyInt
-  kot_printer_routing String? @db.VarChar(16)
-  bill_item_grouping String? @db.VarChar(16)
+  kot_printer_routing String?  @db.VarChar(16)
+  bill_item_grouping String?  @db.VarChar(16)
   @@map("hardware_settings")
 }
 
@@ -816,8 +816,8 @@ model KotSettings {
   updated_by Int @default(0) @db.Int
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
-  kot_format_number String?  @db.VarChar(16)
   printing String?  @db.Text
+  kot_format_number String?  @db.VarChar(16)
   @@map("kot_settings")
 }
 
@@ -1278,7 +1278,6 @@ model TempBillTran {
 }
 
 model SuspendedItems {
-  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   suspended_number String  @db.VarChar(255)
@@ -1294,6 +1293,7 @@ model SuspendedItems {
   customer_mobile String?  @db.VarChar(20)
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  combo_snapshot Json?  @db.Json
   @@index([client_id, user_id], map: "suspended_items_client_id_user_id_index")
   @@index([client_id, user_id, suspended_date], map: "suspended_items_client_id_user_id_suspended_date_index")
   @@index([client_id, suspended_number], map: "suspended_items_client_id_suspended_number_index")
@@ -1728,7 +1728,6 @@ model KotMast {
 }
 
 model KotTran {
-  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   kot_id BigInt  @db.UnsignedBigInt
@@ -1741,6 +1740,7 @@ model KotTran {
   remarks String?  @db.Text
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  combo_snapshot Json?  @db.Json
   rel_client_id Users @relation("kot_tran_client_id_foreign", fields: [client_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_tran_client_id_foreign")
   rel_kot_id KotMast @relation("kot_tran_kot_id_foreign", fields: [kot_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_tran_kot_id_foreign")
   rel_product_id Products @relation("kot_tran_product_id_foreign", fields: [product_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_tran_product_id_foreign")
@@ -1794,7 +1794,6 @@ model KotBillMast {
 }
 
 model KotBillTran {
-  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   user_id BigInt  @db.UnsignedBigInt
@@ -1811,6 +1810,7 @@ model KotBillTran {
   gst_amount Decimal @default(0) @db.Decimal(12, 2)
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
+  combo_snapshot Json?  @db.Json
   rel_client_id Users @relation("kot_bill_tran_client_id_foreign", fields: [client_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_bill_tran_client_id_foreign")
   rel_product_id Products @relation("kot_bill_tran_product_id_foreign", fields: [product_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_bill_tran_product_id_foreign")
   rel_variant_id ProductVariants @relation("kot_bill_tran_variant_id_foreign", fields: [variant_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "kot_bill_tran_variant_id_foreign")
@@ -1872,7 +1872,6 @@ model KotBillPayments {
 }
 
 model KotTempTran {
-  combo_snapshot Json?
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   client_id BigInt  @db.UnsignedBigInt
   user_id BigInt  @db.UnsignedBigInt
@@ -1892,6 +1891,7 @@ model KotTempTran {
   created_at DateTime?  @db.Timestamp(0)
   updated_at DateTime?  @db.Timestamp(0)
   discount_components Json?  @db.Json
+  combo_snapshot Json?  @db.Json
   @@index([client_id, user_id], map: "kot_temp_tran_client_id_user_id_index")
   @@index([table_session_id], map: "kot_temp_tran_table_session_id_index")
   @@index([customer_id], map: "kot_temp_tran_customer_id_index")
@@ -2381,10 +2381,10 @@ model ComboGroups {
 }
 
 model ComboGroupOptions {
-  extra_price Decimal @default(0) @db.Decimal(15, 2)
   id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
   group_id BigInt  @db.UnsignedBigInt
   variant_id BigInt  @db.UnsignedBigInt
+  extra_price Decimal @default(0) @db.Decimal(15, 2)
   rel_group_id ComboGroups @relation("combo_option_group_fk", fields: [group_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "combo_option_group_fk")
   @@unique([group_id, variant_id], map: "combo_group_variant_unique")
   @@map("combo_group_options")
@@ -2980,4 +2980,36 @@ model ReservationDiningSettings {
   client_id BigInt @id @db.UnsignedBigInt
   policy Json
   @@map("reservation_dining_settings")
+}
+
+model PurchaseInvoiceImports {
+  id BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  client_id BigInt  @db.UnsignedBigInt
+  source String @default("riskedge") @db.VarChar(20)
+  document_id String  @db.VarChar(64)
+  draft_number BigInt  @db.UnsignedBigInt
+  content_hash String  @db.Char(64)
+  status String @default("pending") @db.VarChar(20)
+  supplier_name String  @db.VarChar(150)
+  supplier_gstin String?  @db.VarChar(15)
+  supplier_id BigInt?  @db.UnsignedBigInt
+  supplier_invoice_no String  @db.VarChar(50)
+  supplier_invoice_date DateTime?  @db.Date
+  grand_total Decimal @default(0) @db.Decimal(15, 2)
+  line_count Int @default(0) @db.UnsignedInt
+  flags Json  @db.Json
+  payload Json  @db.Json
+  matches Json  @db.Json
+  exported_by String?  @db.VarChar(64)
+  exported_at DateTime?  @db.Timestamp(0)
+  received_count Int @default(1) @db.UnsignedInt
+  grn_id BigInt?  @db.UnsignedBigInt
+  handled_by BigInt?  @db.UnsignedBigInt
+  created_at DateTime  @db.Timestamp(0)
+  updated_at DateTime  @db.Timestamp(0)
+  @@unique([client_id, source, document_id], map: "purchase_invoice_imports_document_unique")
+  @@unique([client_id, draft_number], map: "purchase_invoice_imports_draft_unique")
+  @@index([client_id, status], map: "purchase_invoice_imports_client_status_index")
+  @@index([client_id, supplier_invoice_no], map: "purchase_invoice_imports_bill_index")
+  @@map("purchase_invoice_imports")
 }
