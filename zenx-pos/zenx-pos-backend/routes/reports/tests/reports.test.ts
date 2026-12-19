@@ -899,7 +899,11 @@ test('restaurant as-of inventory reverses KOT sales, components and later cancel
     $queryRaw: async (query: { sql: string; values: unknown[] }) => {
       assert.doesNotMatch(query.sql, /FROM bill_tran /)
       if (query.sql.includes('inward_date')) return []
-      if (!query.sql.includes('kot_bill_tran')) return [{ variant_id: 5n, qty: 2 }]
+      if (!query.sql.includes('kot_bill_tran')) {
+        // Without retail bills, transfer-in defines the UNION column names.
+        assert.match(query.sql, /SUM\(t\.qty\+t\.free_qty\) AS qty FROM transfer_in_tran/i)
+        return [{ variant_id: 5n, qty: 2 }]
+      }
       assert.match(query.sql, /kot_prev_bill_tran/)
       assert.match(query.sql, /NOT EXISTS/)
       assert.match(query.sql, /m.updated_at>=/)

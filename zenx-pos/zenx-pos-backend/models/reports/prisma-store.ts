@@ -676,7 +676,7 @@ ${filters.restaurant ? Prisma.empty : Prisma.sql`
           WHERE t.client_id=${clientId} AND t.bill_date >= ${nextDay} AND t.void_flag=0 AND m.bill_mode<>5 GROUP BY t.variant_id
         UNION ALL
         `}
-        SELECT t.variant_id, SUM(t.qty+t.free_qty) FROM transfer_in_tran t JOIN transfer_in_mast m ON m.id=t.transfer_in_id AND m.client_id=t.client_id
+        SELECT t.variant_id, SUM(t.qty+t.free_qty) AS qty FROM transfer_in_tran t JOIN transfer_in_mast m ON m.id=t.transfer_in_id AND m.client_id=t.client_id
           WHERE t.client_id=${clientId} AND m.status=1 AND m.transfer_in_date>${dateOnly} GROUP BY t.variant_id
         UNION ALL
         SELECT t.variant_id, -SUM(t.qty) FROM transfer_out_tran t JOIN transfer_out_mast m ON m.id=t.transfer_out_id AND m.client_id=t.client_id
