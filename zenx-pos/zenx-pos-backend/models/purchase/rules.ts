@@ -70,7 +70,7 @@ export function debitNoteTarget(action: DebitNoteAction, current: string) {
   return action === 'post' ? 'posted' : action === 'cancel' ? 'cancelled' : action
 }
 
-export const DOC_PREFIX = { PO: 'PO', GRN: 'GRN', PI: 'PI', PRN: 'PRN', DN: 'DN', SCN: 'SCN', PAY: 'PAY' } as const
+export const DOC_PREFIX = { PO: 'PO', GRN: 'GRN', PI: 'PI', PRN: 'PRN', DN: 'DN', SCN: 'SCN', PAY: 'PAY', PID: 'PI-DRAFT' } as const
 export type DocType = keyof typeof DOC_PREFIX
 export const docNumber = (type: DocType, number: bigint | number) => `${DOC_PREFIX[type]}-${String(number).padStart(5, '0')}`
 

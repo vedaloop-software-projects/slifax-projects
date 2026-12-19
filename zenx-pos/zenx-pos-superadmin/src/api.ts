@@ -140,6 +140,9 @@ export const api = {
   async saveClientAi(id: string, values: { enabled: boolean; dailyCredits: number | null }) { return (await request<{ data: ClientAiSettings }>(`/admin/client/${id}/ai`, { method: 'POST', body: JSON.stringify(values) })).data },
   async clientPurchase(id: string) { return (await request<{ data: ClientPurchaseSettings }>(`/admin/client/${id}/purchase`)).data },
   async saveClientPurchase(id: string, areas: PurchaseAreaAccess[]) { return (await request<{ data: ClientPurchaseSettings }>(`/admin/client/${id}/purchase`, { method: 'POST', body: JSON.stringify({ areas: areas.map(({ key, view, add, edit }) => ({ key, view, add, edit })) }) })).data },
+  async clientRetailZenx(id: string) { return (await request<{ data: RetailZenxSettings }>(`/admin/client/${id}/retailzenx`)).data },
+  async saveClientRetailZenx(id: string, values: { enabled: boolean; settings: RetailZenxSettings['settings'] }) { return (await request<{ data: RetailZenxSettings }>(`/admin/client/${id}/retailzenx`, { method: 'POST', body: JSON.stringify(values) })).data },
+  async generateRetailZenxKey(id: string, environment: 'sandbox' | 'production') { return (await request<{ data: RetailZenxSettings & { key: string } }>(`/admin/client/${id}/retailzenx/key`, { method: 'POST', body: JSON.stringify({ environment }) })).data },
   async setTimeZone(id: string, timeZone: string) { await request(`/admin/client/${id}/time-zone`, { method: 'POST', body: JSON.stringify({ timeZone }) }) },
   async dayCloses(id: string) { return (await request<{ data: { pendingDates: string[]; closes: { id: string; date: string; closedAt: string }[] } }>(`/admin/client/${id}/day-close`)).data },
   async changeDayClose(id: string, date: string, action: 'close' | 'reopen') { return request<{ message: string }>(`/admin/client/${id}/day-close`, { method: 'POST', body: JSON.stringify({ date, action }) }) },
@@ -163,6 +166,13 @@ export type ClientAiSettings = {
   enabled: boolean; dailyCredits: number | null; defaultDailyCredits: number; effectiveDailyCredits: number
   today: { day: string; used: number; left: number; usage: { feature: string; label: string; runs: number; credits: number }[] }
   recent: { day: string; runs: number; credits: number }[]
+}
+// RetailZenx (desktop POS) sync for one store. The key itself is only returned by generateRetailZenxKey.
+export type RetailZenxSettings = {
+  businessName: string; retail: boolean; enabled: boolean; hasKey: boolean; keyLast4: string | null; keyCreatedAt: string | null
+  environment: 'sandbox' | 'production' | null; goLiveAt: string | null
+  settings: { posMachineNo: number | null; userCode: string; billModes: { sale: string; refund: string; cancelled: string }; paymentCodes: Record<string, string> }
+  paymentModes: { name: string; active: boolean; code: string; mapped: boolean }[]
 }
 export type PurchaseAreaAccess = { key: string; name: string; view: number; add: number; edit: number }
 // custom false: the store was never limited, so every purchase screen is open.

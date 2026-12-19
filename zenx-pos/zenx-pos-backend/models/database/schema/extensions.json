@@ -3,7 +3,17 @@
     { "name": "customer_eligibility", "type": "Json", "native": "Json", "nullable": true }
   ],
   "kot_temp_tran": [
-    { "name": "discount_components", "type": "Json", "native": "Json", "nullable": true }
+    { "name": "discount_components", "type": "Json", "native": "Json", "nullable": true },
+    { "name": "combo_snapshot", "type": "Json", "native": "Json", "nullable": true }
+  ],
+  "kot_tran": [
+    { "name": "combo_snapshot", "type": "Json", "native": "Json", "nullable": true }
+  ],
+  "kot_bill_tran": [
+    { "name": "combo_snapshot", "type": "Json", "native": "Json", "nullable": true }
+  ],
+  "suspended_items": [
+    { "name": "combo_snapshot", "type": "Json", "native": "Json", "nullable": true }
   ],
   "floors": [
     { "name": "floor_type", "type": "String", "native": "VarChar(16)", "attributes": ["@default(\"indoor\")"] },
@@ -310,7 +320,8 @@
       "columns": [
         {"name":"id","type":"BigInt","native":"UnsignedBigInt","attributes":["@id","@default(autoincrement())"]},
         {"name":"group_id","type":"BigInt","native":"UnsignedBigInt"},
-        {"name":"variant_id","type":"BigInt","native":"UnsignedBigInt"}
+        {"name":"variant_id","type":"BigInt","native":"UnsignedBigInt"},
+        {"name":"extra_price","type":"Decimal","native":"Decimal(15, 2)","attributes":["@default(0)"]}
       ],
       "indexes": [{"type":"unique","fields":["group_id","variant_id"],"name":"combo_group_variant_unique"}],
       "foreign": [{ "name": "combo_option_group_fk", "fields": ["group_id"], "target": "combo_groups", "refs": ["id"], "onDelete": "cascade", "onUpdate": "restrict" }]
@@ -878,6 +889,40 @@
       "columns": [
         { "name": "client_id", "type": "BigInt", "native": "UnsignedBigInt", "attributes": ["@id"] },
         { "name": "policy", "type": "Json" }
+      ]
+    },
+    "purchase_invoice_imports": {
+      "columns": [
+        { "name": "id", "type": "BigInt", "native": "UnsignedBigInt", "attributes": ["@id", "@default(autoincrement())"] },
+        { "name": "client_id", "type": "BigInt", "native": "UnsignedBigInt" },
+        { "name": "source", "type": "String", "native": "VarChar(20)", "attributes": ["@default(\"riskedge\")"] },
+        { "name": "document_id", "type": "String", "native": "VarChar(64)" },
+        { "name": "draft_number", "type": "BigInt", "native": "UnsignedBigInt" },
+        { "name": "content_hash", "type": "String", "native": "Char(64)" },
+        { "name": "status", "type": "String", "native": "VarChar(20)", "attributes": ["@default(\"pending\")"] },
+        { "name": "supplier_name", "type": "String", "native": "VarChar(150)" },
+        { "name": "supplier_gstin", "type": "String", "native": "VarChar(15)", "nullable": true },
+        { "name": "supplier_id", "type": "BigInt", "native": "UnsignedBigInt", "nullable": true },
+        { "name": "supplier_invoice_no", "type": "String", "native": "VarChar(50)" },
+        { "name": "supplier_invoice_date", "type": "DateTime", "native": "Date", "nullable": true },
+        { "name": "grand_total", "type": "Decimal", "native": "Decimal(15, 2)", "attributes": ["@default(0)"] },
+        { "name": "line_count", "type": "Int", "native": "UnsignedInt", "attributes": ["@default(0)"] },
+        { "name": "flags", "type": "Json", "native": "Json" },
+        { "name": "payload", "type": "Json", "native": "Json" },
+        { "name": "matches", "type": "Json", "native": "Json" },
+        { "name": "exported_by", "type": "String", "native": "VarChar(64)", "nullable": true },
+        { "name": "exported_at", "type": "DateTime", "native": "Timestamp(0)", "nullable": true },
+        { "name": "received_count", "type": "Int", "native": "UnsignedInt", "attributes": ["@default(1)"] },
+        { "name": "grn_id", "type": "BigInt", "native": "UnsignedBigInt", "nullable": true },
+        { "name": "handled_by", "type": "BigInt", "native": "UnsignedBigInt", "nullable": true },
+        { "name": "created_at", "type": "DateTime", "native": "Timestamp(0)" },
+        { "name": "updated_at", "type": "DateTime", "native": "Timestamp(0)" }
+      ],
+      "indexes": [
+        { "type": "unique", "fields": ["client_id", "source", "document_id"], "name": "purchase_invoice_imports_document_unique" },
+        { "type": "unique", "fields": ["client_id", "draft_number"], "name": "purchase_invoice_imports_draft_unique" },
+        { "type": "index", "fields": ["client_id", "status"], "name": "purchase_invoice_imports_client_status_index" },
+        { "type": "index", "fields": ["client_id", "supplier_invoice_no"], "name": "purchase_invoice_imports_bill_index" }
       ]
     }
   },
