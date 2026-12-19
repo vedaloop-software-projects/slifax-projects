@@ -865,7 +865,7 @@ export class PrismaKotStore implements KotStore {
     return this.p.$transaction(async tx => {
       const clientId = a.client.id;
       await lockDining(tx, clientId);
-      if (waiterId !== null && !(await findActiveWaiter(tx, clientId, waiterId))) return "waiter_missing" as const;
+      if (waiterId !== null && waiterId !== a.user.id && !(await findActiveWaiter(tx, clientId, waiterId))) return "waiter_missing" as const;
       const result = await tx.tableSessions.updateMany({
         where: { id: sessionId, client_id: clientId, session_status: 1, checkout_time: null },
         data: { waiter_id: waiterId, updated_by: a.user.id, updated_at: new Date() },
@@ -989,9 +989,10 @@ export class PrismaKotStore implements KotStore {
         const config = i.items.length ? await sessionPrinting(tx, clientId) : null;
         if (config?.disabled) return "kot_disabled";
         if (i.items.length && !(await this.validItems(tx, clientId, i.items))) return "product_missing";
-        const waiter = i.waiterId ? await findActiveWaiter(tx, clientId, i.waiterId) : null;
-        if (i.waiterId && !waiter) return "waiter_missing";
-        const waiterId = waiter?.id ?? null;
+        // Seating alone does not assign a waiter. The first KOT defaults to its creator.
+        const waiterId = i.waiterId ?? (i.items.length ? a.user.id : null);
+        if (waiterId != null && !(i.items.length && waiterId === a.user.id) &&
+            !(await findActiveWaiter(tx, clientId, waiterId))) return "waiter_missing";
         if (reservation) {
           await tx.tableReservations.update({
             where: { id: reservation.id },

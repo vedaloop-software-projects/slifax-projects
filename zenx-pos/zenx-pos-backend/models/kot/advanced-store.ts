@@ -600,7 +600,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           ...(billBuster?.gifts ?? []),
           ...(gift ? [{ ...gift, freeQty: gift.quantity }] : []),
         ];
-        const billWaiterId = session?.waiter_id ?? directWaiter?.id ?? null;
+        const billWaiterId = session ? session.waiter_id ?? a.user.id : directWaiter?.id ?? null;
         const billedRows = [
           ...lines,
           ...gifts.map((item) => ({
@@ -835,13 +835,10 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               },
             });
             if (!s) throw new Error("Table session not found.");
-            const waiter =
-              x.waiterId == null
-                ? null
-                : await findActiveWaiter(t, c, big(x.waiterId));
-            if (x.waiterId != null && !waiter)
+            // Omission preserves the table assignment. Clearing resets it to the signed-in user.
+            const waiterId = x.waiterId === undefined ? s.waiter_id ?? u : x.waiterId === null ? u : big(x.waiterId);
+            if (x.waiterId != null && waiterId !== u && !(await findActiveWaiter(t, c, waiterId)))
               throw new Error("Invalid waiter.");
-            const waiterId = x.waiterId === undefined ? s.waiter_id : waiter?.id ?? null;
             if (waiterId !== s.waiter_id) {
               await t.tableSessions.updateMany({
                 where: { id: s.id, client_id: c },

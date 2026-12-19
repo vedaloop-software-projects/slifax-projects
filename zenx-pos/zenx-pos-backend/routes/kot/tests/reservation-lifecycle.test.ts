@@ -73,9 +73,11 @@ function restaurant() {
         if (matches(drafts[i]!, where)) drafts.splice(i, 1);
       }
     } },
-    products: collection([]),
-    productVariants: collection([]),
+    productControls: collection([]),
+    products: collection([{ id: 5n, client_id: 7n, status: 1, trash: 0 }]),
+    productVariants: collection([{ id: 6n, product_id: 5n, client_id: 7n, status: 1, trash: 0, dine_in_price: 50 }]),
     clientUsers: collection([
+      { id: 3n, client_id: 7n, role_id: 3, name: "Raj", status: 1, trash: 0 },
       { id: 10n, client_id: 7n, role_id: 1, name: "Mira", status: 1, trash: 0 },
       { id: 11n, client_id: 8n, role_id: 2, name: "Other tenant", status: 1, trash: 0 },
     ]),
@@ -353,4 +355,18 @@ test("previous-day pending KOTs stay visible and session details carry tenant-sc
   assert.equal(all.rows[0]?.waiterName, "Mira");
   assert.equal(await store.assignWaiter(account, 1n, null), "updated");
   assert.equal(sessions[0]?.waiter_id, null);
+});
+
+test("KOT assigns the signed-in user or the selected waiter to both session and ticket", async () => {
+  for (const waiterId of [undefined, 3n, 10n]) {
+    const { store, sessions, kots } = restaurant();
+    const result = await store.startSession(account, {
+      tableId: 1n, persons: 2, remarks: null, waiterId,
+      items: [{ productId: 5n, variantId: 6n, qty: 1, price: 50, remarks: null }],
+    });
+    assert.equal(typeof result, "object");
+    assert.equal(sessions[0]?.waiter_id, waiterId ?? 3n);
+    assert.equal(kots[0]?.waiter_id, waiterId ?? 3n);
+    assert.equal((await store.sessionData(7n, sessions[0]!.id))?.waiterName, waiterId === 10n ? "Mira" : "Raj");
+  }
 });
