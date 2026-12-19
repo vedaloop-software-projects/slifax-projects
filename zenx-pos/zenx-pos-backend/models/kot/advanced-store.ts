@@ -107,6 +107,19 @@ function discountComponents(value: Prisma.JsonValue | undefined) {
     bill: configuredBill,
   };
 }
+async function manualDiscountLimit(db: Prisma.TransactionClient, account: Account) {
+  const cashier = await db.clientUsers.findFirst({
+    where: { client_id: account.client.id, id: account.user.id },
+    select: { max_discount_percentage: true, is_admin: true },
+  });
+  const limit = Number(cashier?.max_discount_percentage ?? 0);
+  return cashier?.is_admin === 1 && limit === 0 ? null : limit;
+}
+
+function discountLimitError(limit: number) {
+  return new Error(`Discount percentage cannot exceed your maximum allowed user discount of ${limit}%.`);
+}
+
 export class PrismaKotAdvancedStore implements KotAdvancedStore {
   private readonly p: PrismaClient;
   constructor(p: PrismaClient) {
@@ -350,6 +363,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
     rows: KotTempTran[],
     settings: Parameters<typeof priceKotAutomaticOffers>[3],
     vip: boolean,
+    checkoutUser?: Account,
   ) {
     const now = new Date();
     const combos = rows.filter(r => r.combo_snapshot);
@@ -362,6 +376,28 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       ? await purchaseTiersForCart(db, clientId, groupOfferLines(regular), businessCalendarDay(now))
       : undefined;
     const priced = await this.vipRows(db, clientId, rows, settings?.exclusive_gst_billing === 1, vip, saleTiers);
+    // A draft can outlive a role change. Check manual amounts before automatic offers.
+    if (checkoutUser) {
+      const manual = priced.filter(row => !row.coupon_id);
+      if (manual.some(row => Number(row.discount_amount) > 0)) {
+        const limit = await manualDiscountLimit(db, checkoutUser);
+        if (limit !== null) {
+          let gross = 0, discount = 0;
+          for (const row of manual) {
+            const amount = cents(Number(row.amount));
+            const saved = cents(Number(row.discount_amount));
+            const parts = discountComponents(row.discount_components);
+            const bill = parts?.bill;
+            if (limit === 0 || (parts?.itemPercentage ?? 0) > limit ||
+                (bill && "percentage" in bill && bill.percentage > limit) ||
+                saved - amount * limit / 100 > 1) throw discountLimitError(limit);
+            gross += amount;
+            discount += saved;
+          }
+          if (discount > Math.round(gross * limit / 100)) throw discountLimitError(limit);
+        }
+      }
+    }
     const eligible = priced.filter(r => !r.combo_snapshot || allowed.has(r.product_id));
     const offered = await priceKotAutomaticOffers(db, clientId, eligible, settings, now, saleTiers);
     if (eligible.length === priced.length) return offered;
@@ -497,7 +533,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           where: { client_id: a.client.id },
         });
         const offerRows = await this.priceCustomerCart(
-          t, a.client.id, rows, settings, customerPricing?.vip ?? false,
+          t, a.client.id, rows, settings, customerPricing?.vip ?? false, a,
         );
         const productGifts = offerRows.flatMap((row) =>
           row.productOfferGift ? [row.productOfferGift] : [],
@@ -1062,7 +1098,12 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       case "getKotTempBillItems": {
         const rows = await this.temp(a);
         if (!rows.length) return rows;
-        const [products, variants, settings] = await Promise.all([
+        const [maxDiscountPercentage, controls, products, variants, settings] = await Promise.all([
+          manualDiscountLimit(this.p, a),
+          this.p.productControls.findMany({
+            where: { client_id: c, product_id: { in: rows.map(row => row.product_id) }, allow_discount: 1 },
+            select: { product_id: true },
+          }),
           this.p.products.findMany({
             where: {
               client_id: c,
@@ -1079,6 +1120,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
           }),
           this.p.billingSettings.findFirst({ where: { client_id: c } }),
         ]);
+        const discountable = new Set(controls.map(row => row.product_id));
         const productById = new Map(
           products.map((product) => [product.id, product]),
         );
@@ -1088,6 +1130,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         return (await this.priceCart(a, rows, settings, opt(x.customerId))).map(
           (row) => ({
             ...row,
+            maxDiscountPercentage,
+            manualDiscountAllowed: discountable.has(row.product_id),
             productName:
               productById.get(row.product_id)?.product_full_name ?? null,
             categoryId: Number(productById.get(row.product_id)?.category_id ?? 0) || null,
@@ -1432,14 +1476,9 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               where: { client_id: c },
             });
             if (discount > 0 && !couponId) {
-              const cashier = await t.clientUsers.findFirst({
-                where: { client_id: c, id: u },
-                select: { max_discount_percentage: true, is_admin: true },
-              });
-              const limit = Number(cashier?.max_discount_percentage ?? 0);
-              const unlimited =
-                (cashier?.is_admin ?? a.user.isAdmin) === 1 && limit <= 0;
-              if (!unlimited) {
+              const limit = await manualDiscountLimit(t, a);
+              if (limit !== null) {
+                if (limit === 0 || num(x.discountPercentage) > limit) throw discountLimitError(limit);
                 const tableRow = rows.find(
                   (row) => row.table_session_id != null,
                 );
@@ -1471,14 +1510,11 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                           (cents(Number(row.amount)) * limit) / 100 >
                         1,
                     )
-                  : discount - (subtotal * limit) / 100 > 1 ||
+                  : discount > Math.round(subtotal * limit / 100) ||
                     priced.some(
                       (line) => line.combined - (line.gross * limit) / 100 > 1,
                     );
-                if (exceeds)
-                  throw new Error(
-                    `Discount percentage cannot exceed your maximum allowed user discount of ${limit}%.`,
-                  );
+                if (exceeds) throw discountLimitError(limit);
               }
             }
             const now = new Date();

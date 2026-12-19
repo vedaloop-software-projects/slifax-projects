@@ -62,7 +62,7 @@ export async function restaurantSales(
     select: {
       bill_date: true,
       bill_no: true,
-      ...(billwise && { rel_table_id: { select: { table_name: true } } }),
+      ...(billwise && { waiter_id: true, rel_table_id: { select: { table_name: true } } }),
       customer_id: true,
       bill_mode: true,
       bill_type: true,
@@ -103,6 +103,11 @@ export async function restaurantSales(
   for (const page of [current, archive, activeLines, oldLines])
     check(page.length);
   const bills = new Map([...archive, ...current].map((b) => [billKey(b), b]));
+  const waiterIds = billwise ? [...new Set([...bills.values()].flatMap(b => b.waiter_id ? [b.waiter_id] : []))] : [];
+  const waiters = waiterIds.length ? await db.clientUsers.findMany({
+    where: { client_id, id: { in: waiterIds } }, select: { id: true, name: true },
+  }) : [];
+  const waiterNames = new Map(waiters.map(u => [u.id, u.name || 'User ' + u.id]));
   const active = new Set(current.map(billKey));
   const lines = [
     ...activeLines,
@@ -198,7 +203,7 @@ export async function restaurantSales(
       const lineNet = weight + (exclusive ? lineTax : 0) + share(residual);
       if (register) {
         registerLines.push({
-          date, bill: id, billNo: bill.bill_no, customerId: bill.customer_id,
+          date, unitPrice: price, bill: id, billNo: bill.bill_no, customerId: bill.customer_id,
           product: l.product_id, variant: l.variant_id, code: product.product_code, name: product.product_full_name,
           category: categories.get(product.category_id) ?? "Uncategorised", qty: Number(l.qty),
           tax: lineTax, net: lineNet, discount: cents(l.discount_amount) + share(discountDelta), rate,
@@ -215,6 +220,7 @@ export async function restaurantSales(
         labels = {
           billNo: bill.bill_no, date, time: clock.hour + ":" + clock.minute,
           orderType: bill.bill_type === 2 ? "Takeaway" : "Dine In",
+          waiter: waiterNames.get(bill.waiter_id ?? 0n) ?? '-',
           table: bill.bill_type === 2 ? "-" : bill.rel_table_id?.table_name ?? "-",
           ...(view === "billItem" && {
             itemName: product.product_full_name, variantId: Number(l.variant_id),
@@ -243,6 +249,10 @@ export async function restaurantSales(
         groupKey = String(hour).padStart(2, "0");
         labels = { hour: groupKey + ":00 - " + groupKey + ":59" };
       }
+      if (!billwise && view !== "summary") {
+        groupKey = date + ":" + groupKey;
+        labels.date = date;
+      }
       const group = groups.get(groupKey) ?? { values: bucket(), labels };
       groups.set(groupKey, group);
       for (const b of [group.values, totals]) {
@@ -266,6 +276,10 @@ export async function restaurantSales(
     );
   if (["item", "category", "order"].includes(view))
     entries.sort((a, b) => b.values.net - a.values.net);
+  // Preserve the within-day ordering above, newest business date first.
+  if (!billwise) entries.sort((a, b) =>
+    String(b.labels.date).split("-").reverse().join("").localeCompare(String(a.labels.date).split("-").reverse().join("")),
+  );
   const rows = entries.map(({ values, labels }, i) => ({
     id: i + 1,
     ...labels,

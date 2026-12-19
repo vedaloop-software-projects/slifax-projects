@@ -10,6 +10,7 @@ const noGroupDiscounts = { findMany: async () => [] };
 const noPurchaseSchemes = { findMany: async () => [] };
 const noActivity = { aggregate: async()=>({_min:{bill_date:null,kot_date:null,checkin_time:null}}) };
 const openDay=<T extends object>(db:T)=>({
+  clientUsers:{findFirst:async()=>({max_discount_percentage:20,is_admin:0})},
   productControls:{findMany:async()=>[]},
   dayCloseDetails:{findFirst:async()=>null},itemWiseDiscounts:noProductOffers,groupWiseDiscounts:noGroupDiscounts,
   purchaseWiseDiscounts:noPurchaseSchemes,...db,
@@ -55,6 +56,14 @@ test('VIP pricing overrides both POS modes, uses fallback for missing VIP price,
   assert.equal(vip[1]?.vipPriceApplied, undefined);
   assert.deepEqual((await get()).map(row => Number(row.price)), [100, 60]);
   await assert.rejects(get('99'), /Invalid customer/);
+  assert.equal((vip[0] as {maxDiscountPercentage?: number}).maxDiscountPercentage, 20);
+  // A saved draft can exceed the current cashier's permission.
+  line.discount_amount = 25;
+  await assert.rejects(service.execute('saveTakeawayBill', account, {
+    billType: 2, totalAmount: 141.75, payment: [{ paymentModeId: 1, amount: 141.75 }],
+  }), /maximum allowed user discount of 20%/);
+  assert.equal(saved.length, 0);
+  line.discount_amount = 0;
   await service.execute('saveTakeawayBill', account, {
     billType: 2, customerId: 30, applyCustomerDiscount: true, totalAmount: 134.4,
     payment: [{ paymentModeId: 1, amount: 134.4 }],
@@ -736,6 +745,10 @@ test('bill discount allocates exact cents and recalculates GST on the discounted
     billingSettings: { findFirst: async () => ({ exclusive_gst_billing: 1 }) },
   };
   const store = new PrismaKotAdvancedStore(openDay(database) as unknown as PrismaClient);
+  for (const input of [{ discountAmount: 6.01 }, { discountPercentage: 20.01 }]) {
+    await assert.rejects(store.execute('applyBillDiscount', account, input), /maximum allowed user discount of 20%/);
+  }
+  assert.equal(changes.length, 0);
   assert.deepEqual(await store.execute('applyBillDiscount', account, { discountAmount: 1 }), { discount: 1 });
   assert.deepEqual(changes.map(row => row.discount_amount), [0.33, 0.34, 0.33]);
   assert.equal(changes[1]?.gst_amount, 0.48);
@@ -1211,7 +1224,7 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
     },
     kotBillMast:{...noActivity,findMany:async({where}:{where:{client_id:bigint}})=>{
       assert.equal(where.client_id,7n)
-      return [bill,{...bill,bill_no:'2',bill_mode:5}]
+      return [bill,...[2,0,1,3].map((bill_type,i)=>({...bill,bill_no:String(i+2),bill_type,bill_mode:5}))]
     }},
     kotBillPayments:{findMany:async()=>['1','2'].map(bill_no=>({bill_no,bill_date,amount:102.35,payment_mode_id:1n}))},
     paymentModes:{findMany:async()=>[{id:1n,payment_mode:'Cash'}]},
@@ -1237,12 +1250,15 @@ test('restaurant close uses tenant bills, excludes cancelled payments, validates
   assert.deepEqual(result.combos,{bills:1,quantity:3,amount:65.5,rows:[{name:'Lunch',quantity:3,amount:65.5}]})
   assert.deepEqual(result.complimentary,{bills:1,quantity:2,wholeBills:0,amount:10.35,rows:[{name:'Staff meal',bills:1,amount:10.35}]})
   assert.equal(result.bills,1)
+  assert.equal(result.cancelledBills,4)
+  assert.deepEqual(result.cancelledByType,{dineIn:2,takeaway:1,delivery:1})
   compSuffix=''
   assert.deepEqual((await report()).complimentary,{bills:1,quantity:null,wholeBills:null,amount:10.35,rows:[{name:'Staff meal',bills:1,amount:10.35}]})
   compSuffix=', whole bill'
   assert.deepEqual((await report()).complimentary,{bills:1,quantity:0,wholeBills:1,amount:10.35,rows:[{name:'Staff meal',bills:1,amount:10.35}]})
   await close()
   assert.deepEqual((await report()).combos,result.combos)
+  assert.deepEqual((await report()).cancelledByType,result.cancelledByType)
   bill.grand_total=500
   assert.equal((await report()).sales,102.35)
   await assert.rejects(close(),/already closed/)
