@@ -152,6 +152,13 @@ async function buildReport(db: Db, a: Account, date: Date) {
   const headNames = new Map(heads.map((x) => [x.id, x.expense_head]));
   const modeNames = new Map(modes.map((x) => [x.id, x.payment_mode]));
   const active = sales.filter((b) => b.bill_mode !== 5);
+  const cancelledByType = { dineIn: 0, takeaway: 0, delivery: 0 };
+  for (const bill of sales) {
+    if (bill.bill_mode !== 5) continue;
+    // Both table bills (0) and direct dine-in bills (1) belong to dine-in.
+    const type = bill.bill_type === 2 ? "takeaway" : bill.bill_type === 3 ? "delivery" : "dineIn";
+    cancelledByType[type]++;
+  }
   const billKey = (b: { bill_no: string; bill_date: Date }) =>
     b.bill_no + "@" + b.bill_date.getTime();
   const balances = new Map(
@@ -331,6 +338,7 @@ async function buildReport(db: Db, a: Account, date: Date) {
     takeaway: active.filter((b) => b.bill_type === 2).length,
     delivery: active.filter((b) => b.bill_type === 3).length,
     cancelledBills: sales.length - bills,
+    cancelledByType,
     voidItems,
     tableCount: tables.length,
     unbilled: occupied.size,

@@ -12,7 +12,7 @@ export async function restaurantBills(db: Prisma.TransactionClient, client_id: b
   const query = {
     where: { ...range, user_id: f.userId, bill_mode: { not: 5 },
       bill_type: { in: f.orderType === 'takeaway' ? [2] : f.orderType === 'dineIn' ? [0, 1] : [0, 1, 2] } },
-    select: { bill_no: true, bill_date: true, bill_type: true, grand_total: true, rel_table_id: { select: { table_name: true } } },
+    select: { bill_no: true, bill_date: true, bill_type: true, waiter_id: true, grand_total: true, rel_table_id: { select: { table_name: true } } },
     take: limit + 1,
   }
   const current = await db.kotBillMast.findMany(query)
@@ -20,6 +20,11 @@ export async function restaurantBills(db: Prisma.TransactionClient, client_id: b
   const bills = new Map([...archive, ...current].map(b => [key(b), b]))
   if (bills.size > limit || current.length > limit || archive.length > limit)
     throw new ApiError(422, 'Too many bills. Narrow the date range.')
+  const waiterIds = [...new Set([...bills.values()].flatMap(b => b.waiter_id ? [b.waiter_id] : []))]
+  const waiters = waiterIds.length ? await db.clientUsers.findMany({
+    where: { client_id, id: { in: waiterIds } }, select: { id: true, name: true },
+  }) : []
+  const waiterNames = new Map(waiters.map(u => [u.id, u.name || 'User ' + u.id]))
   // Payments remain in the same table after day close. Keep all modes for split bills.
   const payments = await db.kotBillPayments.findMany({
     where: range, take: limit + 1,
@@ -42,6 +47,7 @@ export async function restaurantBills(db: Prisma.TransactionClient, client_id: b
     const { hour, minute } = zonedParts(b.bill_date)
     return { id: i + 1, billNo: b.bill_no, billDate: businessDateText(b.bill_date), time: hour + ':' + minute,
       orderType: b.bill_type === 2 ? 'Takeaway' : 'Dine In', table: b.bill_type === 2 ? '-' : b.rel_table_id?.table_name ?? '-',
+      waiter: waiterNames.get(b.waiter_id ?? 0n) ?? '-',
       billAmount: money(Math.round(Number(b.grand_total) * 1000)),
       payments: Array.from(byBill.get(key(b)) ?? new Map<bigint, number>(), ([id, value]) => ({ mode: names.get(id) ?? 'Unknown', amount: money(value) })) }
   })

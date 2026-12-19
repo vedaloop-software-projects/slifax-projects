@@ -154,7 +154,7 @@ test('transfer reports support summary, detailed filters and totals', async () =
 
 test('restaurant bill summary isolates retail and reconciles archived split payments', async () => {
   const { restaurantBills } = await import('../../../models/reports/restaurant-bills.ts')
-  const bill = { bill_no: '007', bill_date: new Date('2026-10-21T09:30:00Z'), bill_type: 0, grand_total: 100, rel_table_id: { table_name: 'T4' } }
+  const bill = { bill_no: '007', waiter_id: 8n, bill_date: new Date('2026-10-21T09:30:00Z'), bill_type: 0, grand_total: 100, rel_table_id: { table_name: 'T4' } }
   const old = { ...bill, bill_date: new Date('2026-10-21T08:30:00Z'), bill_type: 2, grand_total: 40 }
   const db = {
     kotBillMast: { findMany: async ({ where }: { where: Record<string, unknown> }) => {
@@ -164,6 +164,7 @@ test('restaurant bill summary isolates retail and reconciles archived split paym
       return [bill]
     } },
     kotPrevBillMast: { findMany: async () => [old, bill] },
+    clientUsers: { findMany: async () => [{ id: 8n, name: 'Ravi' }] },
     kotBillPayments: { findMany: async () => [
       { ...bill, payment_mode_id: 1n, amount: 70 }, { ...bill, payment_mode_id: 1n, amount: 10, tendered_change: 2 },
       { ...bill, payment_mode_id: 2n, amount: 40 }, { ...old, payment_mode_id: 2n, amount: 40 },
@@ -183,6 +184,7 @@ test('restaurant bill summary isolates retail and reconciles archived split paym
   assert.equal(result.rows.length, 1)
   assert.deepEqual(result.totals, { count: 2, amount: 140, billAmount: 140 })
   const all = await service.billSummary(restaurant, { ...dates, exportAll: true })
+  assert.deepEqual(all.rows.map(r => 'waiter' in r && r.waiter), ['Ravi', 'Ravi'])
   assert.deepEqual(all.rows.map(r => 'orderType' in r && [r.billNo, r.orderType, r.table]), [['007', 'Dine In', 'T4'], ['007', 'Takeaway', '-']])
   const cash = await service.billSummary(restaurant, { ...dates, paymentModeId: 1 })
   assert.equal(cash.totals.count, 1)
@@ -733,7 +735,7 @@ test('only restaurant sales views can access the KOT sales source', async () => 
 test('restaurant sales reconcile six views across archive overlap, tax modes, filters and cancellations', async () => {
   const { restaurantSales } = await import('../../../models/reports/restaurant-sales.ts')
   const bill_date = new Date('2026-10-21T08:00:00Z')
-  const bill = { bill_date, bill_no: '1', bill_type: 0, bill_mode: 1, discount: 10, grand_total: 150, tax: 5, additional_charges: 0, round_off_value: 0 }
+  const bill = { bill_date, waiter_id: 8n, bill_no: '1', bill_type: 0, bill_mode: 1, discount: 10, grand_total: 150, tax: 5, additional_charges: 0, round_off_value: 0 }
   const item = { bill_date, bill_no: '1', product_id: 1n, variant_id: 11n, qty: 1, price: 110, discount_amount: 10, gst_percentage: 5, gst_amount: 5 }
   const second = { ...item, product_id: 2n, variant_id: 22n, price: 50, discount_amount: 0, gst_percentage: 0, gst_amount: 0 }
   const table = (rows: unknown[]) => ({ findMany: async ({ where }: { where: { client_id: bigint } }) => {
@@ -741,6 +743,7 @@ test('restaurant sales reconcile six views across archive overlap, tax modes, fi
     return rows
   } })
   const db = {
+    clientUsers: table([{ id: 8n, name: 'Ravi' }]),
     kotBillMast: table([bill, { ...bill, bill_no: '3', bill_mode: 5 }]),
     kotPrevBillMast: table([bill, { ...bill, bill_no: '2', bill_type: 3, grand_total: 105 }]),
     kotBillTran: table([item, second, { ...second, bill_no: '3' }]),
@@ -750,7 +753,19 @@ test('restaurant sales reconcile six views across archive overlap, tax modes, fi
   } as unknown as Parameters<typeof restaurantSales>[0]
   const filters: SalesReportFilters = { from: bill_date, to: bill_date, page: 1, perPage: 10, groupByTax: false, reportType: 'summary' }
   const scope = { productIds: [], variantIds: [] }
+  const previous = new Date('2026-10-20T08:00:00Z')
+  const dailyDb = {
+    ...db,
+    kotBillMast: table([bill]), kotBillTran: table([item, second]),
+    kotPrevBillMast: table([{ ...bill, bill_date: previous }]),
+    kotPrevBillTran: table([item, second].map(line => ({ ...line, bill_date: previous }))),
+  } as unknown as typeof db
   for (const view of ['summary', 'item', 'category', 'order', 'tax', 'hour'] as const) {
+    const daily = await restaurantSales(dailyDb, 7n, { ...filters, from: previous }, view, 100, scope)
+    assert.deepEqual([...new Set(daily.rows.map(row => row.date))], ['21-10-2026', '20-10-2026'])
+    for (const date of ['21-10-2026', '20-10-2026']) {
+      assert.equal(daily.rows.filter(row => row.date === date).reduce((n, row) => n + Number(row.netIncl), 0), 150)
+    }
     const result = await restaurantSales(db, 7n, filters, view, 100, scope)
     assert.deepEqual(result.totals, { billCount: 2, qtySold: 3, totalSales: 275, discountAmount: 20, taxAmount: 10, netIncl: 255, netExcl: 245, avgBill: 127.5 })
     assert.equal(result.rows.reduce((sum, row) => sum + Number(row.netIncl), 0), 255)
@@ -771,6 +786,8 @@ test('restaurant sales reconcile six views across archive overlap, tax modes, fi
   assert.equal('netIncl' in summary.totals && summary.totals.netIncl, 150)
   const details = await service.billWiseSales(restaurant, { ...dates, reportType: 'detailed', exportAll: true })
   assert.deepEqual(details.rows.map(row => row.itemName), ['Tea', 'Cake'])
+  assert.ok(summary.rows[0] && 'waiter' in summary.rows[0] && summary.rows[0].waiter === 'Ravi')
+  assert.deepEqual(details.rows.map(row => 'waiter' in row && row.waiter), ['Ravi', 'Ravi'])
   assert.deepEqual(details.totals, summary.totals)
   await assert.rejects(service.billWiseSales(account, { ...dates, reportType: 'summary' }), /Invalid billwise/)
   const filtered = await restaurantSales(db, 7n, { ...filters, gstPercentage: 0 }, 'item', 100, scope)
@@ -843,7 +860,7 @@ test('restaurant KOT uses calendar days, waiter filters and full-range status co
   const summary = await service.kot(restaurant, input)
   assert.ok('totals' in summary)
   assert.deepEqual(summary.totals, { kotCount: 5, kotPending: 1, kotPreparing: 1, kotReady: 1, kotServed: 1, kotCancelled: 1 })
-  assert.deepEqual(summary.rows, [{ id: 1, date: '21-10-2026', ...summary.totals }])
+  assert.deepEqual(summary.rows, [{ id: 1, date: '21-10-2026', waiter: 'Waiter A', ...summary.totals }])
   const detailed = { ...input, reportType: 'detailed' }
   const page = await service.kot(restaurant, detailed)
   assert.ok('totals' in page)
@@ -976,6 +993,7 @@ test('restaurant GST, customer sales and profit reconcile to KOT totals with dis
     assert.equal(profit.totals.netProfit, 187)
     assert.equal(profit.totals.profitPercent, 75.71)
     assert.ok(customer.rows.some(r => r.customerName === 'Walk-in'))
+    if (reportType === 'detailed') assert.ok(customer.rows.some(r => r.unitPrice === 110))
   }
   const filtered = await service.customerSales(restaurant, { ...input, customerId: 4 })
   assert.equal(filtered.rows[0]?.customerName, 'Arun')
