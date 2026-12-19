@@ -1783,17 +1783,20 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                 bill_mode: { not: 5 },
               },
             }),
-            this.p.kotBillPayments.groupBy({
-              by: ["payment_mode_id"],
-              where: { client_id: c, bill_date: range(d) },
-              _sum: { amount: true },
-            }),
+            this.p.$queryRaw<{payment_mode_id: bigint; amount: Prisma.Decimal}[]>`
+              SELECT p.payment_mode_id, SUM(CASE WHEN p.tendered_change = 2 THEN -p.amount ELSE p.amount END) AS amount
+              FROM kot_bill_payments p
+              WHERE p.client_id = ${c} AND p.bill_date >= ${range(d).gte} AND p.bill_date < ${range(d).lt}
+                AND EXISTS (SELECT 1 FROM kot_bill_mast b WHERE b.client_id = p.client_id
+                  AND b.bill_no = p.bill_no AND b.bill_date = p.bill_date AND b.bill_mode <> 5)
+              GROUP BY p.payment_mode_id
+            `,
           ]);
         return {
           date: d,
           totalSales: Number(sales._sum.grand_total ?? 0),
           totalBills: bills,
-          payments,
+          payments: payments.map(({payment_mode_id, amount}) => ({payment_mode_id, _sum: {amount}})),
         };
       }
       case "kotDayClose":
@@ -1812,6 +1815,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
       case "kotOveringBill":
         return this.p.$transaction(
           async (t) => {
+            await lockDining(t, c);
             const d = asDate(x.billDate),
               bill = await t.kotBillMast.findFirst({
                 where: {
@@ -1821,7 +1825,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
                   bill_mode: { not: 5 },
                 },
               });
-            if (!bill) throw new Error("KOT bill not found.");
+            if (!bill) throw new Error("KOT bill not found or already cancelled.");
             // Cancelling returns the stock the bill took when it was saved.
             const lines = await t.kotBillTran.findMany({
               where: {
@@ -1844,9 +1848,14 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
               c,
               restored.map((r) => r.product_id),
             );
+            const cancelledAt = new Date();
+            await t.audits.create({data: audit(a, "kot_bill_cancel", JSON.stringify({
+              billId: String(bill.id), billNo: bill.bill_no, billDate: bill.bill_date, amount: bill.grand_total,
+              reason: x.reason, refundReference: x.refundReference || null,
+            }), cancelledAt)});
             await t.kotBillMast.update({
-              where: { id: bill.id },
-              data: { bill_mode: 5, updated_at: new Date() },
+              where: { id: bill.id, client_id: c, bill_mode: {not: 5} },
+              data: { bill_mode: 5, updated_at: cancelledAt },
             });
             const linked = await t.kotMast.findFirst({
               where: {client_id:c, direct_bill_id:bill.id, kot_status:{lt:4}},
@@ -1872,6 +1881,8 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
         if (x.latest) return latestReceipt(this.p, c);
         const where = { client_id: c, bill_no: String(x.billNumber), bill_date: range(asDate(x.billDate)) };
         const current = await this.p.kotBillMast.findFirst({ where });
+        if (x.cancellationPreview && !current) throw new Error("Bill not found in open sales. Closed bills cannot be cancelled.");
+        if (x.cancellationPreview && current?.bill_mode === 5) throw new Error("Bill already cancelled.");
         const master = current ?? await this.p.kotPrevBillMast.findFirst({ where });
         if (!master) throw new Error("KOT bill not found.");
         if (x.reprint && master.bill_mode === 5) throw new Error("Bill was cancelled and cannot be reprinted.");
@@ -1888,7 +1899,7 @@ export class PrismaKotAdvancedStore implements KotAdvancedStore {
             ],
           );
         return { master, lines, payments, settings, descriptions,
-          ...(x.reprint ? await receiptLabels(this.p, master, lines, payments) : {}),
+          ...(x.reprint || x.cancellationPreview ? await receiptLabels(this.p, master, lines, payments) : {}),
           taxBreakup: kotTaxBreakup(lines, settings?.exclusive_gst_billing === 1),
         };
       }
